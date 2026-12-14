@@ -229,7 +229,7 @@ public sealed unsafe class VulkanPresenter : IDisposable
         }
 
         if (r is not (Result.Success or Result.SuboptimalKhr)) _device.Check(r, "vkAcquireNextImageKHR");
-        if (r == Result.SuboptimalKhr) _stale = true;
+        if (r == Result.SuboptimalKhr && !SuboptimalIsNormal) _stale = true;
         _acquiredImage = true;
         return true;
     }
@@ -328,7 +328,11 @@ public sealed unsafe class VulkanPresenter : IDisposable
         }
         PresentTicks += Stopwatch.GetTimestamp() - presentStart;
         StageClock.Lap(StageClock.DriverWait, gpuTimestamp: false);
-        if (r is Result.ErrorOutOfDateKhr or Result.SuboptimalKhr or Result.ErrorFullScreenExclusiveModeLostExt) _stale = true;
+        if (r is Result.ErrorOutOfDateKhr or Result.ErrorFullScreenExclusiveModeLostExt) _stale = true;
+        else if (r == Result.SuboptimalKhr)
+        {
+            if (!SuboptimalIsNormal) _stale = true;
+        }
         else _device.Check(r, "vkQueuePresentKHR");
         _acquiredImage = false;
     }
@@ -504,6 +508,12 @@ public sealed unsafe class VulkanPresenter : IDisposable
             : modes.Contains(PresentModeKHR.ImmediateKhr) ? PresentModeKHR.ImmediateKhr
             : modes.Contains(PresentModeKHR.MailboxKhr) ? PresentModeKHR.MailboxKhr : PresentModeKHR.FifoKhr;
     }
+
+    /// <summary>
+    /// Android answers Suboptimal to every acquire and present while the pre-transform is identity (<see cref="SwapchainInfo"/>): not a
+    /// reason to remake the swapchain there; a new surface size arrives as a resize.
+    /// </summary>
+    static bool SuboptimalIsNormal => OperatingSystem.IsAndroid();
 
     /// <summary>
     /// The surface's own extent when it names one, else the window's size clamped to the surface's limits.
