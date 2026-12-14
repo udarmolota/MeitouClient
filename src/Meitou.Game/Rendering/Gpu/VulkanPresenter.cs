@@ -531,7 +531,9 @@ public sealed unsafe class VulkanPresenter : IDisposable
             ImageUsage = ImageUsageFlags.TransferDstBit | ImageUsageFlags.ColorAttachmentBit
                 | (layer ? ImageUsageFlags.TransferSrcBit : 0),
             ImageSharingMode = SharingMode.Exclusive,
-            PreTransform = caps.CurrentTransform,
+            // Android reports the display's rotation (Rotate90 for a landscape activity on a phone); the frames are not pre-rotated,
+            // so the compositor has to rotate them: identity.
+            PreTransform = OperatingSystem.IsAndroid() ? SurfaceTransformFlagsKHR.IdentityBitKhr : caps.CurrentTransform,
             CompositeAlpha = CompositeAlphaFlagsKHR.OpaqueBitKhr,
             PresentMode = mode,
             Clipped = true,
