@@ -102,6 +102,18 @@ sealed class ContextMenuWindow(PlayerInterface player)
     public bool ContextMenuOpen => OpenMenu is not null;
 
     /// <summary>
+    /// Android (touch): the menu a hold opened stays open when that hold's button is let go, and a verb is then picked by a left click (or a tap)
+    /// on it; a click beside it closes it, as a right press does anywhere. A phone has no mouse to keep the button held while moving to a verb:
+    /// the finger that held is the one that must lift, and the on-screen right button and the cursor stick are under the same thumb.
+    /// </summary>
+    static bool KeepHeldMenuOpen => OperatingSystem.IsAndroid();
+
+    /// <summary>
+    /// The open menu came from a hold whose button is still down (<see cref="KeepHeldMenuOpen"/>): its release keeps the menu.
+    /// </summary>
+    bool _heldOpen;
+
+    /// <summary>
     /// The original's order number behind each verb caption (<c>FUN_14079b2d0</c>'s labels; where several orders share a label, the one the menu
     /// offers): the menu lists its verbs in ascending order number, as the original's set of orders. Meitou's own verbs (not in the table) follow, in
     /// the order they were added.
@@ -1028,6 +1040,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         _contextPending = null;
         OpenMenu = pending.Menu(pending.At);
+        _heldOpen = OpenMenu is not null;
     }
 
     /// <summary>
@@ -1060,6 +1073,20 @@ sealed class ContextMenuWindow(PlayerInterface player)
             return true;
         }
 
+        if (KeepHeldMenuOpen)
+        {
+            if (button == MouseButton.Right && _heldOpen)
+            {
+                _heldOpen = false;   // the hold that opened it ends; the menu stays for a click on a verb
+                return true;
+            }
+            if (button == MouseButton.Left)
+            {
+                CloseContextMenu();   // a click beside the menu (its press was taken, LeftDown)
+                return true;
+            }
+        }
+
         if (button != MouseButton.Right)
             return false;   // another button's release still ends what its press began (a drag, a window move)
 
@@ -1074,6 +1101,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
     {
         var menu = OpenMenu;
         OpenMenu = null;
+        _heldOpen = false;
 
         // A row of the second menu names it by its prefix.
         if (argument.StartsWith(BesideRow, StringComparison.Ordinal))
@@ -1094,6 +1122,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
         bool open = OpenMenu is not null;
         OpenMenu = null;
         _contextPending = null;
+        _heldOpen = false;
         return open;
     }
 
