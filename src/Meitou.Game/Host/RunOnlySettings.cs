@@ -12,7 +12,7 @@ static class RunOnlySettings
     /// Panel rows that are the session's state, not graphics settings: kept out of <c>graphics</c> in meitou.user.json (vsync and full screen have
     /// their own keys).
     /// </summary>
-    static readonly HashSet<string> SessionSliders = ["Time of day", "VSync", "Full screen"];
+    internal static readonly HashSet<string> SessionSliders = ["Time of day", "VSync", "Full screen"];
 
     /// <summary>
     /// The settings rows a command-line option sets for one run (<c>--water-grid</c>, <c>--fog</c>, ...), by option: this run neither reads nor

@@ -106,6 +106,16 @@ sealed class GameLoop(GameHost host)
     bool _lowEnd;
 
     /// <summary>
+    /// Android: the camera's place in the log every 30 s, for a phone's bug report.
+    /// </summary>
+    readonly PlaceLog _placeLog = new();
+
+    /// <summary>
+    /// Android: each change of a graphics setting in the log, for a phone's bug report.
+    /// </summary>
+    readonly SettingsChangeLog _settingsLog = new();
+
+    /// <summary>
     /// The keys this run leaves as saved (--bloom).
     /// </summary>
     HashSet<string> _runOnly = [];
@@ -1489,6 +1499,8 @@ sealed class GameLoop(GameHost host)
         double frameDt = BeginFrameTime(dt);
         AdvanceWorld(frameDt);
         MoveCamera(dt);
+        _placeLog.Tick(host, now);
+        _settingsLog.Tick(_panel, now);
         host.AgentChannel.PollControl();
         string? takeFile = _cinema.TakeFrame();
         PlaceSceneCameras();
