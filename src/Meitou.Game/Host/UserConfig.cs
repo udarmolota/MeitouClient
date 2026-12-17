@@ -339,9 +339,15 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public bool MetalUiAtScreenResolution { get; set; } = true;
     /// <summary>
-    /// The interface style: Meitou (the default) or Faithful, the game's.
+    /// The interface style: Meitou or Faithful, the game's; <see cref="DefaultUiMode"/> until the player chooses.
     /// </summary>
-    public Meitou.Data.Ui.UiMode UiMode { get; set; } = Data.Ui.UiMode.Meitou;
+    public Meitou.Data.Ui.UiMode UiMode { get; set; } = DefaultUiMode;
+
+    /// <summary>
+    /// The interface style a new player starts with and the settings' reset gives: Meitou, but Faithful on Android, where the phone's low-end
+    /// preset kept the run Faithful before the player's choice was kept (<see cref="GameOptions.LowEndKeepsUiMode"/>).
+    /// </summary>
+    public static Meitou.Data.Ui.UiMode DefaultUiMode => OperatingSystem.IsAndroid() ? Data.Ui.UiMode.Faithful : Data.Ui.UiMode.Meitou;
 
     /// <summary>
     /// Medical bar style in the native Meitou HUD: <c>cage</c> (Rib Cage, default) or <c>clean</c> (Clean Bars).

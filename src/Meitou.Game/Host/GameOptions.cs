@@ -160,6 +160,12 @@ sealed class GameOptions
     /// <c>--ui</c>: the UI mode for this run; null keeps the saved one.
     /// </summary>
     public Meitou.Data.Ui.UiMode? UiMode;
+
+    /// <summary>
+    /// Android: <c>--low-end</c> keeps the saved UI mode instead of making the run Faithful. A phone always runs the low-end preset (the
+    /// launcher's graphics presets build on it), so the player's choice of the Meitou UI would otherwise be lost at every start.
+    /// </summary>
+    public static bool LowEndKeepsUiMode => OperatingSystem.IsAndroid();
     /// <summary>
     /// The title screen for this run, over <see cref="UserConfig.MeitouMainMenu"/>: <c>--title-preview</c> on, <c>--low-end</c> off.
     /// </summary>
@@ -657,7 +663,7 @@ sealed class GameOptions
         }
         if (g.LowEnd)
         {
-            g.UiMode = Data.Ui.UiMode.Faithful;
+            if (!LowEndKeepsUiMode) g.UiMode = Data.Ui.UiMode.Faithful;
             g.MeitouMainMenu = false;
         }
         CheckBenchmark(g);

@@ -2161,7 +2161,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         Config.GroundItemLimit = Simulation.Items.GroundItems.DefaultLimit;
         (Config.FastSpeed, Config.FastestSpeed) = (SimulationClock.DefaultSpeeds[1], SimulationClock.DefaultSpeeds[2]);
         TimeSpeedsChanged?.Invoke();
-        Player.SetUiMode(UiMode.Meitou);
+        Player.SetUiMode(UserConfig.DefaultUiMode);
         Player.MeitouMainMenu = Config.MeitouMainMenu = true;
         Player.SpeedUnit = Config.SpeedUnit = SpeedUnit.Mph;
         Config.RunSpeedLabels = RunSpeedLabelMode.IconAndText;

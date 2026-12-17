@@ -2596,7 +2596,7 @@ sealed class GameLoop(GameHost host)
         }
         host.Config.Bindings = host.Session.Bindings.ToDictionary();
         host.Config.ModBindings = host.Session.Bindings.ModChanges(host.Config.ModBindings);
-        if (!host.GameOptions.LowEnd || host.Player.UiMode != Data.Ui.UiMode.Faithful)
+        if (!host.GameOptions.LowEnd || GameOptions.LowEndKeepsUiMode || host.Player.UiMode != Data.Ui.UiMode.Faithful)
             host.Config.UiMode = host.Player.UiMode;   // --low-end's Faithful UI is for the run
         host.Config.Save();
     }

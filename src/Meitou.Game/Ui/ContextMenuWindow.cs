@@ -80,9 +80,23 @@ sealed class ContextMenuWindow(PlayerInterface player)
     const string BesideRow = "beside:";
 
     /// <summary>
-    /// The open menu; null for none.
+    /// The open menu; null for none. Every menu opens on a right press (at once, or when its hold ends): opening one marks it held
+    /// (<see cref="_heldOpen"/>), whoever opens it (the context press, a bed, seat, dummy or rock hold, a cage or locked door press).
     /// </summary>
-    internal ContextMenu? OpenMenu;
+    internal ContextMenu? OpenMenu
+    {
+        get => _openMenu;
+        set
+        {
+            _openMenu = value;
+            _heldOpen = value is not null;
+        }
+    }
+
+    /// <summary>
+    /// The menu <see cref="OpenMenu"/> holds.
+    /// </summary>
+    ContextMenu? _openMenu;
 
     /// <summary>
     /// The target the code mods' rows were last asked for (<see cref="PlayerInterface.ModTargetVerbs"/>), for the menu being built; the next
@@ -1040,7 +1054,6 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         _contextPending = null;
         OpenMenu = pending.Menu(pending.At);
-        _heldOpen = OpenMenu is not null;
     }
 
     /// <summary>
@@ -1064,6 +1077,14 @@ sealed class ContextMenuWindow(PlayerInterface player)
     {
         if (OpenMenu is null) return false;
 
+        // Android: the release of the hold that opened the menu never picks a verb, wherever the finger is. The menu can open under the
+        // finger (the Meitou UI style places a row there), and lifting it would give that row's order and close the menu at once.
+        if (KeepHeldMenuOpen && button == MouseButton.Right && _heldOpen)
+        {
+            _heldOpen = false;   // the hold that opened it ends; the menu stays for a click on a verb
+            return true;
+        }
+
         var row = player.UiVisible ? MyGuiPresentation.HitTest(player.ArrangeUi(), p.X, p.Y) : null;
 
         if (row is { Action: "meitou:context" })
@@ -1075,11 +1096,6 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         if (KeepHeldMenuOpen)
         {
-            if (button == MouseButton.Right && _heldOpen)
-            {
-                _heldOpen = false;   // the hold that opened it ends; the menu stays for a click on a verb
-                return true;
-            }
             if (button == MouseButton.Left)
             {
                 CloseContextMenu();   // a click beside the menu (its press was taken, LeftDown)
