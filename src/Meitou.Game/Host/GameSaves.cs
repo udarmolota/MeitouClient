@@ -149,6 +149,22 @@ sealed class GameSaves(GameHost host)
     /// The save the game in play came from or was last written to: the load window cannot delete it.
     /// </summary>
     internal string? SaveInUse;
+
+    /// <summary>
+    /// Where <see cref="InputAction.SaveToCurrent"/> saves: the save in use when it is a slot of Meitou's save folder and no autosave (the autosave
+    /// writes those in turn, and the game's own folders stay as they are), otherwise the quicksave slot.
+    /// </summary>
+    internal string CurrentSaveFolder()
+    {
+        if (SaveInUse is not { } folder || !SaveCatalog.IsUnder(QuickSave.DefaultRoot, folder)) return QuickSave.Folder();
+
+        string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        for (int i = 0; i < QuickSave.AutosaveSlots; i++)
+        {
+            if (string.Equals(name, Path.GetFileName(QuickSave.AutosaveFolder(i)), StringComparison.OrdinalIgnoreCase)) return QuickSave.Folder();
+        }
+        return folder;
+    }
     /// <summary>
     /// The real time played in the world in play, written into every save.
     /// </summary>

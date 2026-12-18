@@ -349,6 +349,11 @@ public enum InputAction
     /// Meitou's own: opens or closes the players window on a server (default O; docs/replication.md "Moderation").
     /// </summary>
     TogglePlayers,
+    /// <summary>
+    /// Saves over the save in use (<see cref="GameSaves.SaveInUse"/>, the one the game came from or was last written to) without the save window: a
+    /// phone's one-button save (Shift+F5). An autosave slot, a save outside Meitou's save folder or none goes to the quicksave slot instead.
+    /// </summary>
+    SaveToCurrent,
 }
 
 /// <summary>
@@ -829,6 +834,7 @@ public sealed class InputBindings
         Set(InputAction.ToggleSettings);   // Tab is the game's change_squad (docs/game/ui-input.md); the settings open from the Esc menu's Options
         Set(InputAction.ToggleFps);   // Shift+F9 in the game (plain F9 is the game's quickload), so unbound here
         Set(InputAction.QuickSave, Key.F5);
+        Set(InputAction.SaveToCurrent, Binding.Of(Key.F5).With(KeyModifiers.Shift));
         Set(InputAction.QuickLoad, Key.F9);
         Set(InputAction.ToggleDebugMenu, Key.F10);
         Set(InputAction.ToggleStats, Key.F11);

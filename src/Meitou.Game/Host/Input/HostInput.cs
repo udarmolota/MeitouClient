@@ -82,6 +82,7 @@ sealed class HostInput(GameHost host)
         if (CanUseLocalSaves())
         {
             if (actions.Pressed(InputAction.QuickSave)) host.Saves.QuickSaveRequested = true;
+            if (actions.Pressed(InputAction.SaveToCurrent)) host.Saves.SaveRequestedFolder = host.Saves.CurrentSaveFolder();
             if (actions.Pressed(InputAction.QuickLoad)) host.Saves.QuickLoadRequested = true;
         }
 
