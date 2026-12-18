@@ -353,7 +353,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         _lodJobs = new FoliageLodJobs(assets, Messages, Decode);
 
         // Vulkan always has the GPU cull; Metal has it unless MetalGpuCull turns it off (the CPU cull is the reference path).
-        _gpuCull = gpu is GpuContext || MetalGpuCull.Enabled ? new FoliageGpuCull(gpu) : null;
+        _gpuCull = gpu is GpuContext || MetalGpuCull.Enabled ? CreateGpuCull(gpu) : null;
         _grass = new FoliageGrassStore(gpu, _grassProgram, _grassMotionProgram, _uploads, GrassRangeSetting, _areas);
         _workers = Math.Clamp(Environment.ProcessorCount / 4, 1, 3);
         var used = _catalog.ByBiome.Values.SelectMany(l => l).Distinct().ToList();
@@ -361,6 +361,24 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         NearMeshRange = used.Where(l => !l.IsGrass && !FoliageLayout.IsFarLayer(l)).Select(l => l.Range).DefaultIfEmpty(0).Max();
         GrassMaxRange = used.Where(l => l.IsGrass).Select(l => l.Range).DefaultIfEmpty(0).Max();
         LoadMs = watch.Elapsed.TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// The GPU cull, or null when the driver can't build its compute kernels: then the foliage takes the CPU cull, as on Metal without
+    /// <see cref="MetalGpuCull"/>, instead of the game ending (Android: Adreno 750's August 2024 driver fails <c>vkCreateComputePipelines</c>
+    /// on the cull kernel with ErrorUnknown).
+    /// </summary>
+    static FoliageGpuCull? CreateGpuCull(IGpuContext gpu)
+    {
+        try
+        {
+            return new FoliageGpuCull(gpu);
+        }
+        catch (Meitou.Game.Rendering.Gpu.Core.VulkanException e)
+        {
+            Console.WriteLine($"foliage   GPU cull unavailable ({e.Message}): the CPU cull draws the foliage");
+            return null;
+        }
     }
 
     /// <summary>
