@@ -58,6 +58,10 @@ public sealed unsafe class FoliageGrassGpu : IDisposable
     /// Each kernel's storage-buffer bindings at set 0, in order (<see cref="Bindings"/>).
     /// </summary>
     readonly uint[] _cullBindings = [], _orderBindings = [];
+    /// <summary>
+    /// Set once the driver has failed to build a kernel: the stores made after it (another size) skip them instead of failing again.
+    /// </summary>
+    static bool s_kernelsFailed;
 
     /// <summary>
     /// The pages hidden behind the last frame's surfaces are left out of the main view (docs/render-foliage.md; <c>MEITOU_GRASS_OCCLUSION=0</c>
@@ -102,17 +106,27 @@ public sealed unsafe class FoliageGrassGpu : IDisposable
     {
         this._ctx = ctx;
         SlotCapacity = slotCapacity;
-        if (Supported(ctx))
+        // A driver that can't build a kernel leaves the store without them, as on a device without Supported, instead of the game ending
+        // (Android: Adreno 750's August 2024 driver fails vkCreateComputePipelines on the order kernel with ErrorUnknown).
+        if (Supported(ctx) && !s_kernelsFailed)
         {
-            var vk = (GpuContext)ctx;
-            _cull = ctx.Shaders.Compute(FoliageGrassShaders.CullCompute, "foliage grass cull");
-            _order = ctx.Shaders.Compute(FoliageGrassShaders.OrderCompute, "foliage grass order");
-            _cullPipe = ctx.Pipelines.Get(new ComputePipelineDesc(_cull!.Value, "foliage grass cull"));
-            _orderPipe = ctx.Pipelines.Get(new ComputePipelineDesc(_order!.Value, "foliage grass order"));
-            _cullBindings = Bindings(vk, _cull!.Value);
-            _orderBindings = Bindings(vk, _order!.Value);
-            _scratch = new FrameScratch(vk, "foliage grass scratch",
-                BufferUse.Storage | BufferUse.Indirect | BufferUse.TransferSrc | BufferUse.TransferDst, 64ul << 20);
+            try
+            {
+                var vk = (GpuContext)ctx;
+                _cull = ctx.Shaders.Compute(FoliageGrassShaders.CullCompute, "foliage grass cull");
+                _order = ctx.Shaders.Compute(FoliageGrassShaders.OrderCompute, "foliage grass order");
+                _cullPipe = ctx.Pipelines.Get(new ComputePipelineDesc(_cull!.Value, "foliage grass cull"));
+                _orderPipe = ctx.Pipelines.Get(new ComputePipelineDesc(_order!.Value, "foliage grass order"));
+                _cullBindings = Bindings(vk, _cull!.Value);
+                _orderBindings = Bindings(vk, _order!.Value);
+                _scratch = new FrameScratch(vk, "foliage grass scratch",
+                    BufferUse.Storage | BufferUse.Indirect | BufferUse.TransferSrc | BufferUse.TransferDst, 64ul << 20);
+            }
+            catch (Meitou.Game.Rendering.Gpu.Core.VulkanException e)
+            {
+                ForgetKernels(e);
+                (_cull, _order, _cullPipe, _orderPipe) = (null, null, null, null);
+            }
         }
 
         // Storage: the traced sun's kernel reads the blades (Gi.TracedGrass).
@@ -135,6 +149,21 @@ public sealed unsafe class FoliageGrassGpu : IDisposable
     public static bool Supported(IGpuContext ctx) =>
         ctx is GpuContext vk && vk.Device.HasPushDescriptor && vk.Device.DrawIndirectCount && vk.Device.DrawIndirectFirstInstance
             && vk.Device.MultiDrawIndirect && vk.Device.ShaderDrawParameters;
+
+    /// <summary>
+    /// Frees the kernels made before the driver failed to build one, and remembers the failure (<see cref="s_kernelsFailed"/>).
+    /// </summary>
+    void ForgetKernels(Exception e)
+    {
+        s_kernelsFailed = true;
+        Console.WriteLine($"foliage   GPU grass unavailable ({e.Message}): the CPU chooses the grass draws");
+        foreach (var p in new[] { _cull, _order })
+            if (p is not null)
+            {
+                _ctx.Pipelines.Forget(p.Value);
+                _ctx.Shaders.Dispose(p.Value);
+            }
+    }
 
     /// <summary>
     /// Frees the kernels, the arena, the slot table, the per-view memory and the read-backs.
