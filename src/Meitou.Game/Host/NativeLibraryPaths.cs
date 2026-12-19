@@ -22,10 +22,40 @@ static class NativeLibraryPaths
     {
         if (PathResolver.Default is not DefaultPathResolver resolver) return;
 
+        AddAndroidFolder(resolver);
+
         string folder = Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native");
         if (!Directory.Exists(folder)) return;
 
         resolver.Resolvers.Add(name => FindIn(folder, name));
+    }
+
+    /// <summary>
+    /// The variable naming the Android app's native library folder, set by the KenshiDroid launcher.
+    /// </summary>
+    const string AndroidLibraryFolderVariable = "KENSHIDROID_NATIVE_LIB_DIR";
+
+    /// <summary>
+    /// Android (KenshiDroid): Silk's names for Vulkan and GLFW go first to the app's own libraries, by their full paths. Asked by a bare name,
+    /// Android 13 hands out the system's libvulkan.so and passes over the app's wrapper (the launcher's driver choice and frame counter).
+    /// </summary>
+    static void AddAndroidFolder(DefaultPathResolver resolver)
+    {
+        string? folder = Environment.GetEnvironmentVariable(AndroidLibraryFolderVariable);
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
+
+        resolver.Resolvers.Insert(0, name => FindIn(folder, AndroidLibraryName(name)));
+    }
+
+    /// <summary>
+    /// The app's file for one of Silk's library names: libvulkan.so for every Vulkan name, libglfw.so for every GLFW name, otherwise the
+    /// name itself.
+    /// </summary>
+    static string AndroidLibraryName(string name)
+    {
+        if (name.StartsWith("libvulkan.so", StringComparison.Ordinal)) return "libvulkan.so";
+        if (name.StartsWith("libglfw.so", StringComparison.Ordinal)) return "libglfw.so";
+        return name;
     }
 
     /// <summary>
