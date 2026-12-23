@@ -8046,6 +8046,24 @@ msgstr "アイテム品質の枠線"
 msgid "Colors item borders with a subtle inward glow based on weapon and armor quality."
 msgstr "武器や防具の品質に応じて、アイテムの枠線と内側にほのかな色付けを行います。"
 
+msgid "Item price borders"
+msgstr "アイテム価格の枠線"
+
+msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
+msgstr "アイテム1個の価格に応じて枠線に色を付けます：c.500以上は緑、c.2,000以上は青、c.8,000以上は金。品質の枠線があるアイテムはそのままです。"
+
+msgid "Skill colors"
+msgstr "スキルの色分け"
+
+msgid "Colors skill numbers by level: grey below 20, plain from 20, green from 40, blue from 60, gold from 80."
+msgstr "スキルの数値をレベルで色分けします：20未満は灰色、20以上は通常、40以上は緑、60以上は青、80以上は金。"
+
+msgid "Colored body bars"
+msgstr "体のバーを色分け"
+
+msgid "Draws the body part bars in flat colors (flesh green, robotic limbs blue, hunger amber) instead of the paper look."
+msgstr "体の部位のバーを紙風ではなく単色で表示します（肉体は緑、ロボット義肢は青、空腹は琥珀色）。"
+
 msgid "Custom start"
 msgstr "カスタム開始シナリオ"
 
@@ -9906,6 +9924,12 @@ msgstr "範囲選択で他者を表示"
 msgid "A box drawn over no characters of yours but over another faction's shows that character in the panels at the bottom left, as a click on it does. In the game the box selects only your own."
 msgstr "自分のキャラクターを含まず、他の勢力のキャラクターを含む範囲選択は、そのキャラクターをクリックした時と同じく左下のパネルに表示します。ゲームでは範囲選択は自分のキャラクターしか選びません。"
 
+msgid "Under attack: {1}"
+msgstr "{1}が襲われています"
+
+msgid "Characters under attack: {1}"
+msgstr "襲われているキャラクター：{1}人"
+
 msgid "Attack move"
 msgstr "攻撃移動"
 
@@ -11748,3 +11772,24 @@ msgstr "2段ポートレート"
 
 msgid "Keep normal portrait sizes across two rows for larger squads when enough space fits."
 msgstr "十分なスペースがある場合、大人数の部隊でも通常サイズのポートレートを2段で表示します。"
+
+msgid "Closes the open windows. With none open, opens the game menu."
+msgstr "開いているウィンドウを閉じます。何も開いていなければゲームメニューを開きます。"
+
+msgid "Hold and right click to queue orders one after another. Hold and click a character to add them to the selection."
+msgstr "押したまま右クリックすると、命令を順番に予約します。押したままキャラクターをクリックすると、選択に追加します。"
+
+msgid "Saves over the save you are playing, or into the quick save slot if it has none of its own."
+msgstr "プレイ中のセーブに上書きします。専用のセーブがなければクイックセーブの枠に保存します。"
+
+msgid "Hold to show the names of the items on the ground, highlight building signs and outline the characters about."
+msgstr "押している間、地面のアイテムの名前を表示し、建物の看板を強調し、周りのキャラクターに輪郭を付けます。"
+
+msgid "Hold and move the pointer to turn the camera. Hold and right click a fallen character to pick them up or put them down."
+msgstr "押したままポインターを動かすとカメラが回ります。押したまま倒れているキャラクターを右クリックすると、担ぎ上げるか下ろします。"
+
+msgid "The stances, movement speed, jobs and actions of the selected characters."
+msgstr "選択中のキャラクターの構え、移動速度、仕事、行動です。"
+
+msgid "While building: turn the held building left."
+msgstr "建築中：持っている建物を左に回します。"

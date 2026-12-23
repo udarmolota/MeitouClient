@@ -68,6 +68,21 @@ internal sealed class HudComposer : IDisposable
     readonly SquadDock _squad = new();
     readonly CommandDock _command = new();
     readonly OutpostDock _outpost = new();
+
+    /// <summary>
+    /// The pictures on the phone layout's rail buttons.
+    /// </summary>
+    readonly MobileIcons _mobileIcons = new();
+
+    /// <summary>
+    /// The phone layout of the command dock (<c>--mobile-hud</c>, <see cref="PlayerInterface.MobileHud"/>).
+    /// </summary>
+    readonly MobileHud _mobile;
+
+    /// <summary>
+    /// The phone layout's left half: the character card and the Body and Stats rail (<c>--mobile-hud</c>).
+    /// </summary>
+    readonly MobileInspector _mobileLeft;
     readonly HudBanners _banners = new();
 
     /// <summary>
@@ -337,6 +352,8 @@ internal sealed class HudComposer : IDisposable
     {
         _renderer = new MeitouUiRenderer(gpu, resources, resolve, preloadedAtlas);
         ModHost = new ModHudHost(Themes);
+        _mobile = new MobileHud(_mobileIcons);
+        _mobileLeft = new MobileInspector(_mobileIcons);
         _canvas = new KitCanvas(_renderer, new UiTokens(), _motion, _input);
         _modCanvas = new ModKitCanvasAdapter(_canvas);
         _myGuiScreens = new MeitouMyGuiScreens(_controlPainter);
@@ -531,7 +548,11 @@ internal sealed class HudComposer : IDisposable
         if (hudVis > 0.001f) DrawRegularDocks(player, width, height, baseScale, hudVis);
 
         float buildVis = editBuildPreview ? 1f : EditOverlay.Active ? 0f : EaseOutCubic(Math.Clamp((_buildTransition - 0.30f) / 0.70f, 0f, 1f));
-        _buildWindow.Draw(_canvas, player, Layout, width, height, baseScale, buildVis, BuildSlidePx, editBuildPreview);
+        float buildScale = player.MobileHud ? MobileHud.BuildWindowScale(height, baseScale) : baseScale;
+        _buildWindow.Draw(_canvas, player, Layout, width, height, buildScale, buildVis, BuildSlidePx, editBuildPreview);
+
+        // Build mode puts the docks away, but not the phone layout's keys: Esc leaves it, and two more turn the building.
+        if (BuildRailShown(player)) MobileInspector.DrawBuildRail(_canvas, player, _buildWindow.LastSelectorBounds, height, baseScale);
 
         if (flush) _renderer.Flush(target);
     }
@@ -549,6 +570,7 @@ internal sealed class HudComposer : IDisposable
         bool katana = cfg?.HudKatanaDecor ?? true;
         bool statHairlines = cfg?.HudStatHairlines ?? true;
         bool effectiveStats = cfg?.HudEffectiveStats ?? true;
+        bool skillColours = cfg?.HudSkillColours == true;
         bool solidSquad = string.Equals(cfg?.HudSquadBackground, "solid", StringComparison.OrdinalIgnoreCase);
         string squadTabs = cfg?.HudSquadTabs ?? "bottom";
         string squadAlign = cfg?.HudSquadAlign ?? "center";
@@ -592,26 +614,37 @@ internal sealed class HudComposer : IDisposable
         Action<Meitou.Simulation.SquadView, UiRect>? modTabBadge = ModHost.HasSquadTabBadges ? (sq, r) => ModHost.DrawSquadTabBadges(_modCanvas, ctx, sq, r) : null;
         Action<UiRect>? modPills = ModHost.HasUtilityPills ? r => ModHost.DrawUtilityPills(_modCanvas, ctx, r) : null;
 
-        _inspector.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale,
-            cleanBars, katana, statHairlines, modInspector, cacheAllowed, themeHash, colourBars, effectiveStats);
+        if (player.MobileHud)
+            _mobileLeft.Draw(_canvas, player, _inspector, layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale,
+                cleanBars, colourBars, katana, statHairlines, effectiveStats, skillColours, modInspector, drawRail: !BuildRailShown(player));
+        else
+            _inspector.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale,
+                cleanBars, katana, statHairlines, modInspector, cacheAllowed, themeHash, colourBars, effectiveStats, skillColours);
 
-        Span<UiRect> squadNeighbours =
-        [
-            PlacedBox(layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale, InspectorDock.LogicalWidth,
-                InspectorDock.LogicalHeight),
-            PlacedBox(layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale, CommandDock.LogicalWidth,
-                CommandDock.LogicalHeight),
-        ];
+        // The phone layout's right side has nothing at the bottom: the card's mirror there keeps the portraits centred.
+        var leftBox = player.MobileHud && _mobileLeft.CardBounds.Width > 0f
+            ? _mobileLeft.CardBounds
+            : PlacedBox(layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale, InspectorDock.LogicalWidth,
+                InspectorDock.LogicalHeight);
+        var rightBox = player.MobileHud
+            ? leftBox with { X = width - leftBox.X - leftBox.Width }
+            : PlacedBox(layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale, CommandDock.LogicalWidth,
+                CommandDock.LogicalHeight);
+        Span<UiRect> squadNeighbours = [leftBox, rightBox];
         _squad.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.SquadId), width, height, baseScale,
             solidSquad, squadTabs, squadAlign, squadVAlign, squadPortraitEdge, _portraitAtlas, _portraitAtlasW, _portraitAtlasH,
             modPortrait, modTabBadge, cacheAllowed, themeHash, squadNeighbours, squadStatusIcons, squadTwoRowNormal);
 
-        _command.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale,
-            runSpeedLabels, modPills, cacheAllowed: cacheAllowed, themeHash: themeHash);
+        if (player.MobileHud)
+            _mobile.Draw(_canvas, player, _command, _outpost, width, height, baseScale, runSpeedLabels);
+        else
+            _command.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale,
+                runSpeedLabels, modPills, cacheAllowed: cacheAllowed, themeHash: themeHash);
 
+        // The phone layout draws the outpost card in its Ownership panel.
         var outpostPlacement = layout.GetOrCreate(HudLayoutConfig.OutpostId);
         bool outpostWasCollapsed = outpostPlacement.Collapsed;
-        _outpost.Draw(_canvas, player, outpostPlacement, width, height, baseScale);
+        if (!player.MobileHud) _outpost.Draw(_canvas, player, outpostPlacement, width, height, baseScale);
         if (outpostPlacement.Collapsed != outpostWasCollapsed && Config is { } outpostCfg && outpostCfg.HudLayout is null)
             outpostCfg.HudLayout = _defaultLayout.Clone();
         bool pausedDrawn = _pauseMenu.DrawPausedBanner(_canvas, player, layout.GetOrCreate(HudLayoutConfig.PausedBannerId),
@@ -652,14 +685,16 @@ internal sealed class HudComposer : IDisposable
 
         _canvas.Tokens = ThemeTokens;
         _input.BlockedByWindow = EditOverlay.Active || player.ModalOpen;
+        _renderer.WindowTextScale = WindowText(player);
+        float windowScale = SmallWindowScale(player, baseScale);
 
         bool drewInventory = _inventoryWindows.Draw(_canvas, player, baseScale,
-            Config?.HudDarkInventorySlots == true, Config?.HudItemQualityBorders == true);
-        bool drewStats = _statsWindow.Draw(_canvas, player, width, height, baseScale);
+            Config?.HudDarkInventorySlots == true, Config?.HudItemQualityBorders == true, Config?.HudItemPriceBorders == true);
+        bool drewStats = _statsWindow.Draw(_canvas, player, width, height, baseScale, Config?.HudSkillColours == true);
         bool drewOverview = _overviewWindow.Draw(_canvas, player, width, height, baseScale, _portraitAtlas, _portraitAtlasW, _portraitAtlasH,
             ModHost, ctx);
-        bool drewProspect = _prospectWindow.Draw(_canvas, player, width, height, baseScale);
-        bool drewExchange = _exchangeWindow.Draw(_canvas, player, width, height, baseScale);
+        bool drewProspect = _prospectWindow.Draw(_canvas, player, width, height, windowScale);
+        bool drewExchange = _exchangeWindow.Draw(_canvas, player, width, height, windowScale);
         drewExchange |= _shopSignPicker.Draw(_canvas, player, width, height);
         bool drewRelations = _relationsWindow.Draw(_canvas, player, width, height, baseScale);
         bool drewMyGuiScreens = _myGuiScreens.DrawScreens(_canvas, player, modalPass: false, baseScale);
@@ -726,11 +761,23 @@ internal sealed class HudComposer : IDisposable
 
         bool drewDropdown = _canvas.Dropdowns.FlushPopup(_canvas, width, height);
         bool drewPings = player.TacticalPings.DrawMeitouMenu(_canvas, baseScale);
+        _renderer.WindowTextScale = 1f;
+
+        if (player.MobileHud)
+        {
+            bool blocked = player.ModalOpen || _frontendDialogActive || EditOverlay.Active;
+            MobileKeys.PublishZones(_input, player.FaithfulScreens, controls, blocked);
+        }
 
         if (flush && (drewInventory || drewStats || drewOverview || drewProspect || drewExchange || drewRelations || drewMyGuiScreens
             || drewMyGuiOverlays || drewPanels || drewEdit || drewDropdown || drewPings))
             _renderer.Flush(target);
     }
+
+    /// <summary>
+    /// Whether the phone layout shows build mode's left rail instead of the HUD's.
+    /// </summary>
+    bool BuildRailShown(PlayerInterface player) => player.MobileHud && player.Build.Active && !EditOverlay.Active;
 
     /// <summary>
     /// Draws native Meitou frontend modal dialogs, NPC dialogue, context menu, and message box above the title menu and in-game HUD.
@@ -758,13 +805,21 @@ internal sealed class HudComposer : IDisposable
         // A dialog takes the whole screen: nothing painted before it shows a tooltip, only the dialog's own and what is painted over it.
         if (hasDialog) _input.Cover(new UiRect(0, 0, width, height), PointerSurface.Window);
 
+        float windowScale = SmallWindowScale(player, baseScale);
+        _renderer.WindowTextScale = WindowText(player);
         bool drewEditor = _characterEditor.Draw(_canvas, player, width, height, baseScale, _portraitAtlas, _portraitAtlasW, _portraitAtlasH);
         bool drewImportChar = _importCharacterDialog.Draw(_canvas, player, width, height, baseScale);
         bool drewMyGuiModal = _myGuiScreens.DrawScreens(_canvas, player, modalPass: true, baseScale);
-        bool drewDialogue = _dialogueWindow.Draw(_canvas, player, width, height, baseScale, _portraitAtlas, _portraitAtlasW, _portraitAtlasH);
+
+        // The windows drawn larger as a whole keep their own text size.
+        _renderer.WindowTextScale = 1f;
+        bool drewDialogue = _dialogueWindow.Draw(_canvas, player, width, height, windowScale, _portraitAtlas, _portraitAtlasW, _portraitAtlasH);
+
         // The feedback screenshot's frame leaves the game menu and what it opens out (FeedbackPanel.HiddenInShot), as the classic screens do.
         var feedback = player.FeedbackPanel;
-        bool drewPause = !feedback.HiddenInShot("menu") && _pauseMenu.Draw(_canvas, player, width, height, baseScale);
+        bool drewPause = !feedback.HiddenInShot("menu") && _pauseMenu.Draw(_canvas, player, width, height, windowScale);
+
+        _renderer.WindowTextScale = WindowText(player);
         bool drewNewGame = !feedback.HiddenInShot("new-game") && _newGameDialog.Draw(_canvas, player, width, height);
         bool drewLoad = !feedback.HiddenInShot("load") && _loadDialog.Draw(_canvas, player, width, height);
         bool drewMultiplayer = _multiplayerWindow.Draw(_canvas, player, width, height);
@@ -772,8 +827,10 @@ internal sealed class HudComposer : IDisposable
         bool drewPlayers = _playersWindow.Draw(_canvas, player, width, height);
         bool drewMotd = !feedback.HiddenInShot(Multiplayer.MultiplayerLayouts.MotdScreen) && _motdWindow.Draw(_canvas, player, width, height);
         bool drewWarning = _warningWindow.Draw(_canvas, player, width, height);
+
+        _renderer.WindowTextScale = 1f;
         bool drewContext = _contextMenu.Draw(_canvas, player, controls, baseScale);
-        bool drewMessage = !feedback.HiddenInShot("message") && _messageBox.Draw(_canvas, player, width, height, baseScale);
+        bool drewMessage = !feedback.HiddenInShot("message") && _messageBox.Draw(_canvas, player, width, height, windowScale);
         bool drewFeedback = _myGuiScreens.DrawFeedbackButton(_canvas, player, controls, baseScale);
 
         _input.BlockedByWindow = prevBlocked;
@@ -995,6 +1052,8 @@ internal sealed class HudComposer : IDisposable
     /// <summary>Feeds a key press; handles frontend modal dialogs, Edit Mode, gizmo drag cancel, Esc-closable mod panels, inline editing, and Tab focus.</summary>
     public bool KeyDown(Key key, bool ctrl, bool shift)
     {
+        if (key == Key.Escape && (_mobile.CloseOnEscape() || _mobileLeft.CloseOnEscape())) return true;
+
         if (_frontendDialogActive && _lastPlayer is { } player)
         {
             if (player.FaithfulScreens.IsOpen("message"))
@@ -1089,6 +1148,17 @@ internal sealed class HudComposer : IDisposable
     /// Interface scale), and a window capped at a number comes out smaller than the HUD round it.
     /// </summary>
     internal static float WindowScale(float baseScale, float fit, float floor) => MathF.Max(floor, MathF.Min(baseScale, fit));
+
+    /// <summary>
+    /// What the full windows' text is multiplied by: <see cref="MobileHud.WindowText"/> in the phone layout, else 1.
+    /// </summary>
+    static float WindowText(PlayerInterface player) => player.MobileHud ? MobileHud.WindowText : 1f;
+
+    /// <summary>
+    /// The scale the smaller windows start from, before each fits itself to the screen: <paramref name="baseScale"/>, times
+    /// <see cref="MobileHud.WindowEnlarge"/> in the phone layout.
+    /// </summary>
+    static float SmallWindowScale(PlayerInterface player, float baseScale) => player.MobileHud ? baseScale * MobileHud.WindowEnlarge : baseScale;
 
     /// <summary>
     /// Computes the responsive base HUD scale from framebuffer resolution and user <c>UiScale</c>.
@@ -1319,6 +1389,7 @@ internal sealed class HudComposer : IDisposable
     /// <summary>Releases GPU resources.</summary>
     public void Dispose()
     {
+        _mobileIcons.Dispose();
         _loadDialog.Dispose();
         _renderer.Dispose();
     }

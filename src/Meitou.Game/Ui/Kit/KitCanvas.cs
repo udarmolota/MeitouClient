@@ -968,7 +968,14 @@ internal sealed class KitCanvas
     /// and an optional subtle fractional XP progress hairline underneath).
     /// </summary>
     public void TwoLaneStatRow(UiRect r, string label, string baseValue, string? deltaText, bool deltaGood, bool reserveDeltaLane,
-        float xpFraction, string? tooltip = null, bool showHairline = true, bool colourValue = false)
+        float xpFraction, string? tooltip = null, bool showHairline = true, bool colourValue = false) =>
+        TwoLaneStatRow(r, label, baseValue, deltaText, deltaGood, reserveDeltaLane, xpFraction, tooltip, showHairline, colourValue, valueInk: null);
+
+    /// <summary>
+    /// The same row with the value in <paramref name="valueInk"/> (null: its usual colour).
+    /// </summary>
+    internal void TwoLaneStatRow(UiRect r, string label, string baseValue, string? deltaText, bool deltaGood, bool reserveDeltaLane,
+        float xpFraction, string? tooltip, bool showHairline, bool colourValue, Vector4? valueInk)
     {
         float lblPx = 11f * Scale;
         float valPx = 12.5f * Scale;
@@ -985,7 +992,8 @@ internal sealed class KitCanvas
         string fittedLbl = Renderer.FitText(label, maxLblW, lblPx, 0.5f * Scale, uppercase: true);
 
         bool hovered = Input.PointerIn(r);
-        var valueColour = colourValue && !string.IsNullOrEmpty(deltaText) ? (deltaGood ? Tokens.Good : Tokens.BadBright) : Tokens.PaperLight;
+        var valueColour = valueInk
+            ?? (colourValue && !string.IsNullOrEmpty(deltaText) ? (deltaGood ? Tokens.Good : Tokens.BadBright) : Tokens.PaperLight);
         Renderer.DrawText(fittedLbl, r.X, lTy, lblPx, hovered ? Tokens.PaperLight : UiTokens.Hex(0xa89f8a), 0.5f * Scale);
         Renderer.DrawText(baseValue, r.X + r.Width - deltaLaneW - baseW, ty, valPx, valueColour);
 

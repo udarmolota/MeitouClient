@@ -1246,6 +1246,32 @@ sealed class ContextMenuWindow(PlayerInterface player)
     }
 
     /// <summary>
+    /// How much larger than the original's the open menu is drawn: <see cref="Hud.MobileHud.MenuEnlarge"/> in the phone layout, less where so many
+    /// rows would not fit the screen; else 1.
+    /// </summary>
+    internal float MenuScale
+    {
+        get
+        {
+            if (!player.MobileHud || OpenMenu is not { } menu) return 1f;
+
+            int rows = Math.Max(menu.Verbs.Count, menu.Beside?.Verbs.Count ?? 0);
+            float height = OptionPanelHeight * (TitleShare + (1f - TitleShare) * rows);
+            return Math.Clamp((player.Height - 6f) / height, 1f, Hud.MobileHud.MenuEnlarge);
+        }
+    }
+
+    /// <summary>
+    /// The height of a menu with one option, as the original's.
+    /// </summary>
+    float OptionPanelHeight => MathF.Max(64, player.Height * 0.0685185f);
+
+    /// <summary>
+    /// The title's share of <see cref="OptionPanelHeight"/>.
+    /// </summary>
+    const float TitleShare = 0.472973f;
+
+    /// <summary>
     /// The menu as the original lays it out: a floating panel an eighth of the screen wide, the name on top, a button per verb, beside the cursor and
     /// kept on screen. When a verb has a chance, every button keeps the layout's width and the chance shows beside it as "N%", red at 0 to green at
     /// 100 (<c>ContextMenuGUI::show</c>); else the buttons fill the row. The second menu (<see cref="ContextMenu.Beside"/>) has its right edge where
@@ -1256,8 +1282,11 @@ sealed class ContextMenuWindow(PlayerInterface player)
     {
         if (OpenMenu is not { } menu) return;
 
-        float w = MathF.Max(200, player.Width * 0.125f);
-        float x = Math.Clamp(menu.At.X + 12, 0, Math.Max(0, player.Width - w));
+        float w = MathF.Max(200, player.Width * 0.125f) * MenuScale;
+
+        // The phone layout's larger second menu stays on screen too: the first leaves room for it.
+        float left = player.MobileHud && menu.Beside is { Verbs.Count: > 0 } ? w : 0;
+        float x = Math.Clamp(menu.At.X + 12, left, Math.Max(left, player.Width - w));
         if (menu.Verbs.Count > 0) AddMenuPanel(controls, menu, x, w, "context-", "");
         if (menu.Beside is { Verbs.Count: > 0 } beside) AddMenuPanel(controls, beside, x - w, w, "context-beside-", BesideRow);
     }
@@ -1270,8 +1299,8 @@ sealed class ContextMenuWindow(PlayerInterface player)
     {
         // Kenshi_ContextMenu: Root 0.125 x 0.0685 of the screen for the title and one option, the title 47.3 % of that height, an option the rest; in
         // an option the button at x 0.0208 w 0.7917 and the Value box at x 0.8125 w 0.1875, both y 0.0513 h 0.8974.
-        float full = MathF.Max(64, player.Height * 0.0685185f);
-        float titleH = full * 0.472973f, optionH = full - titleH, h = titleH + optionH * menu.Verbs.Count + 6;
+        float full = OptionPanelHeight * MenuScale;
+        float titleH = full * TitleShare, optionH = full - titleH, h = titleH + optionH * menu.Verbs.Count + 6;
         float y = Math.Clamp(menu.At.Y, 0, Math.Max(0, player.Height - h));
         var ink = new Vector4(0.86f, 0.82f, 0.71f, 1);
         bool chances = menu.Verbs.Any(v => SplitChance(v.Caption).Chance is not null);

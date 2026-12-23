@@ -2227,8 +2227,7 @@ sealed partial class PlayerInterface
         // The editor stays under the game menu (the original's Esc in the editor; it has no cancel: CONFIRM closes it).
         if (CharacterEditor.EditorOpen && FaithfulScreens.OpenScreens[^1] == "editor")
         {
-            if (UiMode == UiMode.Meitou && OpenOptions is not null) OpenOptions();
-            else FaithfulScreens.Open("menu");
+            OpenGameMenu();
             UpdateMenuPause();
             return true;
         }
@@ -2247,11 +2246,21 @@ sealed partial class PlayerInterface
         }
         else if (!FaithfulScreens.Escape())
         {
-            if (UiMode == UiMode.Meitou && OpenOptions is not null) OpenOptions();
-            else FaithfulScreens.Open("menu");
+            OpenGameMenu();
         }
+
         UpdateMenuPause();
         return true;
+    }
+
+    /// <summary>
+    /// What Esc opens with nothing left to close: the settings with the game's actions in their sidebar in Meitou mode, or the game menu. The phone
+    /// layout has the game menu in both modes: its few large buttons are easier to hit, and its Options opens the settings.
+    /// </summary>
+    void OpenGameMenu()
+    {
+        if (UiMode == UiMode.Meitou && !MobileHud && OpenOptions is not null) OpenOptions();
+        else FaithfulScreens.Open("menu");
     }
 
     /// <summary>

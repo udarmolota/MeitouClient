@@ -338,6 +338,10 @@ sealed class GameOptions
     /// </summary>
     public bool LowEnd;
     /// <summary>
+    /// <c>--mobile-hud</c>: the Meitou HUD's phone layout for this run (<see cref="Ui.Hud.MobileHud"/>).
+    /// </summary>
+    public bool MobileHud;
+    /// <summary>
     /// <c>--benchmark-baseline</c> (also passed on to WorldOptions): the benchmarks' settings for this run, the saved graphics neither applied nor
     /// overwritten.
     /// </summary>
@@ -961,6 +965,9 @@ sealed class GameOptions
                 case "--low-end":
                     g.LowEnd = true;
                     rest.Add(a);
+                    break;
+                case "--mobile-hud":
+                    g.MobileHud = true;
                     break;
                 case "--benchmark-baseline":
                     g.BenchmarkBaseline = true;

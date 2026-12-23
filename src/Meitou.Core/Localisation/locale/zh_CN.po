@@ -8867,6 +8867,24 @@ msgstr "物品品质边框"
 msgid "Colors item borders with a subtle inward glow based on weapon and armor quality."
 msgstr "根据武器和护甲的品质为物品边框着色并带有柔和内发光。"
 
+msgid "Item price borders"
+msgstr "物品价格边框"
+
+msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
+msgstr "按单件价格为物品边框着色：c.500 起为绿色，c.2,000 起为蓝色，c.8,000 起为金色。已有品质边框的物品保持不变。"
+
+msgid "Skill colors"
+msgstr "技能颜色"
+
+msgid "Colors skill numbers by level: grey below 20, plain from 20, green from 40, blue from 60, gold from 80."
+msgstr "按等级为技能数值着色：20 以下灰色，20 起为普通颜色，40 起绿色，60 起蓝色，80 起金色。"
+
+msgid "Colored body bars"
+msgstr "彩色身体状态条"
+
+msgid "Draws the body part bars in flat colors (flesh green, robotic limbs blue, hunger amber) instead of the paper look."
+msgstr "以纯色绘制身体部位状态条（血肉为绿色，机械肢体为蓝色，饥饿为琥珀色），取代纸质外观。"
+
 msgid "Custom start"
 msgstr "自定义开局"
 
@@ -10719,6 +10737,12 @@ msgstr "框选查看他人"
 msgid "A box drawn over no characters of yours but over another faction's shows that character in the panels at the bottom left, as a click on it does. In the game the box selects only your own."
 msgstr "框选中没有你的角色、但有其他势力的角色时，会像点击该角色一样在左下角的面板中显示它。游戏中框选只会选中你自己的角色。"
 
+msgid "Under attack: {1}"
+msgstr "遭到攻击：{1}"
+
+msgid "Characters under attack: {1}"
+msgstr "遭到攻击的角色：{1}"
+
 msgid "Attack move"
 msgstr "攻击移动"
 
@@ -12561,3 +12585,24 @@ msgstr "双行头像"
 
 msgid "Keep normal portrait sizes across two rows for larger squads when enough space fits."
 msgstr "空间充足时，为较大的小队在两行中保留正常大小的头像。"
+
+msgid "Closes the open windows. With none open, opens the game menu."
+msgstr "关闭已打开的窗口。没有打开的窗口时，打开游戏菜单。"
+
+msgid "Hold and right click to queue orders one after another. Hold and click a character to add them to the selection."
+msgstr "按住并右键点击，可依次排队下达命令。按住并点击角色，可将其加入选择。"
+
+msgid "Saves over the save you are playing, or into the quick save slot if it has none of its own."
+msgstr "覆盖当前正在玩的存档；如果没有自己的存档位，则保存到快速存档位。"
+
+msgid "Hold to show the names of the items on the ground, highlight building signs and outline the characters about."
+msgstr "按住时显示地上物品的名称，高亮建筑招牌，并描边周围的角色。"
+
+msgid "Hold and move the pointer to turn the camera. Hold and right click a fallen character to pick them up or put them down."
+msgstr "按住并移动指针可旋转镜头。按住并右键点击倒地的角色，可将其扛起或放下。"
+
+msgid "The stances, movement speed, jobs and actions of the selected characters."
+msgstr "所选角色的姿态、移动速度、工作和行动。"
+
+msgid "While building: turn the held building left."
+msgstr "建造时：将手中的建筑向左旋转。"

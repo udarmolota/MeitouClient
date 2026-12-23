@@ -135,7 +135,8 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws the native Meitou Stats window when <c>"stats"</c> is open; returns <see langword="true"/> when drawn.
     /// </summary>
-    public bool Draw(KitCanvas canvas, PlayerInterface player, float viewportW, float viewportH, float baseScale)
+    public bool Draw(KitCanvas canvas, PlayerInterface player, float viewportW, float viewportH, float baseScale,
+        bool skillColours = false)
     {
         if (HudComposer.HardHidden(player))
         {
@@ -182,20 +183,20 @@ internal sealed class MeitouStatsWindow
         DrawSectionHeader(canvas, Loc.Tr("Attributes"), new UiRect(innerX, y, innerW, 16f * s), s);
         y += 18f * s;
 
-        DrawAttributesStrip(canvas, player, lead, new UiRect(innerX, y, innerW, AttrCardHeight * s), s);
+        DrawAttributesStrip(canvas, skillColours, player, lead, new UiRect(innerX, y, innerW, AttrCardHeight * s), s);
         y += AttrCardHeight * s + 8f * s;
 
         DrawSectionHeader(canvas, Loc.Tr("Skills"), new UiRect(innerX, y, innerW, 16f * s), s);
         y += 18f * s;
 
-        DrawSkillsGrid(canvas, player, lead, new UiRect(innerX, y, innerW, SkillsHeight * s), s);
+        DrawSkillsGrid(canvas, skillColours, player, lead, new UiRect(innerX, y, innerW, SkillsHeight * s), s);
         y += SkillsHeight * s + 6f * s;
 
         canvas.Rule(innerX, y, innerW, soft: true);
         y += 6f * s;
 
         float detailH = MathF.Max(DetailHeight * s, bodyR.Y + bodyR.Height - PadY * s - y);
-        DrawDetailBar(canvas, player, lead, new UiRect(innerX, y, innerW, detailH), s);
+        DrawDetailBar(canvas, skillColours, player, lead, new UiRect(innerX, y, innerW, detailH), s);
 
         canvas.Renderer.PopOpacity();
         canvas.Input.BlockedByWindow = prevBlocked;
@@ -273,7 +274,7 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws the top 4-card Attributes strip (Strength, Toughness, Dexterity, Perception).
     /// </summary>
-    static void DrawAttributesStrip(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, UiRect r, float s)
+    static void DrawAttributesStrip(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, UiRect r, float s)
     {
         var attrs = StatsWindow.StatPanels[0];
         float gap = ColGap * s;
@@ -282,7 +283,7 @@ internal sealed class MeitouStatsWindow
         for (int i = 0; i < attrs.Length; i++)
         {
             var cardR = new UiRect(r.X + i * (cardW + gap), r.Y, cardW, r.Height);
-            DrawAttributeCard(canvas, player, lead, attrs[i], i, cardR, s);
+            DrawAttributeCard(canvas, skillColours, player, lead, attrs[i], i, cardR, s);
         }
     }
 
@@ -290,8 +291,8 @@ internal sealed class MeitouStatsWindow
     /// Draws one recessed Attribute card with uppercase label, optional race XP badge, large base level, effective modifier delta,
     /// percentage readout and bottom XP progress bar.
     /// </summary>
-    static void DrawAttributeCard(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, StatsEnumerated stat, int index,
-        UiRect cardR, float s)
+    static void DrawAttributeCard(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, StatsEnumerated stat,
+        int index, UiRect cardR, float s)
     {
         string statKey = ((int)stat).ToString(CultureInfo.InvariantCulture);
         ulong id = KitMotion.Id(0x6150u, index);
@@ -327,7 +328,7 @@ internal sealed class MeitouStatsWindow
         float numY = cardR.Y + 23f * s;
         float numPx = 22f * s;
         string baseText = baseInt.ToString(CultureInfo.InvariantCulture);
-        float numW = canvas.Renderer.DrawText(baseText, innerX, numY, numPx, canvas.Tokens.PaperLight);
+        float numW = canvas.Renderer.DrawText(baseText, innerX, numY, numPx, LevelInk(canvas, skillColours, baseInt));
 
         if (delta != 0)
         {
@@ -356,7 +357,7 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws the 4 equal-width scrollable recessed Skills column wells.
     /// </summary>
-    static void DrawSkillsGrid(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, UiRect r, float s)
+    static void DrawSkillsGrid(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, UiRect r, float s)
     {
         float gap = ColGap * s;
         float colW = (r.Width - gap * 3f) / 4f;
@@ -364,14 +365,14 @@ internal sealed class MeitouStatsWindow
         for (int col = 1; col <= 4; col++)
         {
             var colR = new UiRect(r.X + (col - 1) * (colW + gap), r.Y, colW, r.Height);
-            DrawSkillColumn(canvas, player, lead, col, colR, s);
+            DrawSkillColumn(canvas, skillColours, player, lead, col, colR, s);
         }
     }
 
     /// <summary>
     /// Draws one recessed skill column with category headings, interactive stat rows, mod skills and optional scrollbar thumb.
     /// </summary>
-    static void DrawSkillColumn(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, int column, UiRect colR, float s)
+    static void DrawSkillColumn(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, int column, UiRect colR, float s)
     {
         canvas.Well(colR);
 
@@ -405,7 +406,7 @@ internal sealed class MeitouStatsWindow
             }
 
             var rowR = new UiRect(innerR.X, y, innerR.Width, SkillRowHeight * s);
-            DrawVanillaSkillRow(canvas, player, lead, stats[i], column, i, rowR, innerR, hasAnyDelta, s);
+            DrawVanillaSkillRow(canvas, skillColours, player, lead, stats[i], column, i, rowR, innerR, hasAnyDelta, s);
             y += SkillRowHeight * s;
         }
 
@@ -421,7 +422,7 @@ internal sealed class MeitouStatsWindow
             }
 
             var rowR = new UiRect(innerR.X, y, innerR.Width, SkillRowHeight * s);
-            DrawModSkillRow(canvas, player, lead, modIndex, column, rowR, innerR, hasAnyDelta, s);
+            DrawModSkillRow(canvas, skillColours, player, lead, modIndex, column, rowR, innerR, hasAnyDelta, s);
             y += SkillRowHeight * s;
         }
 
@@ -460,15 +461,15 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws one vanilla skill row with hover/select highlight, race XP bonus indicator, base level, aligned delta lane and 2px XP hairline.
     /// </summary>
-    static void DrawVanillaSkillRow(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, StatsEnumerated stat, int column, int index,
-        UiRect rowR, UiRect clipR, bool reserveDeltaLane, float s)
+    static void DrawVanillaSkillRow(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, StatsEnumerated stat,
+        int column, int index, UiRect rowR, UiRect clipR, bool reserveDeltaLane, float s)
     {
         if (rowR.Y + rowR.Height < clipR.Y || rowR.Y > clipR.Y + clipR.Height) return;
 
         string statKey = ((int)stat).ToString(CultureInfo.InvariantCulture);
         ulong id = KitMotion.Id(0x6300u + (uint)column * 64u, index);
         var (baseVal, baseInt, delta, xpFrac, raceMult) = ReadStat(lead, stat);
-        DrawSkillRowCore(canvas, player, id, statKey, StatsWindow.StatLabel(stat), baseInt, delta, xpFrac, raceMult,
+        DrawSkillRowCore(canvas, skillColours, player, id, statKey, StatsWindow.StatLabel(stat), baseInt, delta, xpFrac, raceMult,
             rowR, clipR, reserveDeltaLane, s, HudLineTip(lead, stat));
     }
 
@@ -491,7 +492,7 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws one code-mod skill row using the same layout and 2px XP hairline as vanilla skills.
     /// </summary>
-    static void DrawModSkillRow(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, int modIndex, int column,
+    static void DrawModSkillRow(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, int modIndex, int column,
         UiRect rowR, UiRect clipR, bool reserveDeltaLane, float s)
     {
         if (rowR.Y + rowR.Height < clipR.Y || rowR.Y > clipR.Y + clipR.Height) return;
@@ -501,15 +502,15 @@ internal sealed class MeitouStatsWindow
         float val = lead?.ModSkills.ElementAtOrDefault(modIndex) ?? 0f;
         int whole = (int)MathF.Floor(val);
         float xpFrac = float.IsFinite(val) ? Math.Clamp(val - MathF.Floor(val), 0f, 1f) : 0f;
-        DrawSkillRowCore(canvas, player, id, statKey, Loc.Tr(ModSkills.All[modIndex].Label), whole, 0, xpFrac, 1f,
+        DrawSkillRowCore(canvas, skillColours, player, id, statKey, Loc.Tr(ModSkills.All[modIndex].Label), whole, 0, xpFrac, 1f,
             rowR, clipR, reserveDeltaLane, s);
     }
 
     /// <summary>
     /// Shared renderer for one skill row inside a column well; <paramref name="tooltip"/> shows while it is hovered.
     /// </summary>
-    static void DrawSkillRowCore(KitCanvas canvas, PlayerInterface player, ulong id, string statKey, string label, int baseInt, int delta,
-        float xpFrac, float raceMult, UiRect rowR, UiRect clipR, bool reserveDeltaLane, float s, string? tooltip = null)
+    static void DrawSkillRowCore(KitCanvas canvas, bool skillColours, PlayerInterface player, ulong id, string statKey, string label, int baseInt,
+        int delta, float xpFrac, float raceMult, UiRect rowR, UiRect clipR, bool reserveDeltaLane, float s, string? tooltip = null)
     {
         var hitR = rowR.Intersect(clipR);
         var (hovered, _, clicked, _, _) = hitR.Width > 0 && hitR.Height > 0
@@ -537,7 +538,7 @@ internal sealed class MeitouStatsWindow
         float baseW = canvas.Renderer.MeasureText(baseText, valPx);
         float valRight = rightEdge - deltaLaneW;
         float valY = rowR.Y + (textH - canvas.Renderer.LineHeight(valPx)) * 0.5f;
-        canvas.Renderer.DrawText(baseText, valRight - baseW, valY, valPx, canvas.Tokens.PaperLight);
+        canvas.Renderer.DrawText(baseText, valRight - baseW, valY, valPx, LevelInk(canvas, skillColours, baseInt));
 
         if (delta != 0)
         {
@@ -579,7 +580,7 @@ internal sealed class MeitouStatsWindow
     /// <summary>
     /// Draws the bottom two-pane Stat Detail well: left (title, next-level progress bar, Stats Affected), right (Training, Description).
     /// </summary>
-    static void DrawDetailBar(KitCanvas canvas, PlayerInterface player, CharacterSnapshot? lead, UiRect detailR, float s)
+    static void DrawDetailBar(KitCanvas canvas, bool skillColours, PlayerInterface player, CharacterSnapshot? lead, UiRect detailR, float s)
     {
         canvas.Well(detailR);
 
@@ -595,14 +596,14 @@ internal sealed class MeitouStatsWindow
 
         canvas.Renderer.Rect(new UiRect(detailR.X + leftW, detailR.Y + 8f * s, 1f, detailR.Height - 16f * s), canvas.Tokens.PlateRimSoft);
 
-        DrawDetailLeftPane(canvas, player, selected, leftR, s);
+        DrawDetailLeftPane(canvas, skillColours, player, selected, leftR, s);
         DrawDetailRightPane(canvas, player, selected, rightR, s);
     }
 
     /// <summary>
     /// Draws the left detail pane: stat title + level/delta, Next Level bar with race XP badge, and scrollable Stats Affected readouts.
     /// </summary>
-    static void DrawDetailLeftPane(KitCanvas canvas, PlayerInterface player, in SelectedStatInfo info, UiRect r, float s)
+    static void DrawDetailLeftPane(KitCanvas canvas, bool skillColours, PlayerInterface player, in SelectedStatInfo info, UiRect r, float s)
     {
         float padX = 12f * s;
         float padY = 8f * s;
@@ -620,7 +621,7 @@ internal sealed class MeitouStatsWindow
         canvas.Renderer.DrawText(fittedTitle, x, y, titlePx, canvas.Tokens.PaperLight);
 
         float valY = y + (canvas.Renderer.LineHeight(titlePx) - canvas.Renderer.LineHeight(14f * s)) * 0.5f;
-        canvas.Renderer.DrawText(levelText, x + w - deltaW - levelW, valY, 14f * s, canvas.Tokens.PaperLight);
+        canvas.Renderer.DrawText(levelText, x + w - deltaW - levelW, valY, 14f * s, LevelInk(canvas, skillColours, info.BaseInt));
         if (deltaText is not null)
         {
             float dY = y + (canvas.Renderer.LineHeight(titlePx) - canvas.Renderer.LineHeight(12f * s)) * 0.5f;
@@ -830,6 +831,12 @@ internal sealed class MeitouStatsWindow
         float raceMult = lead?.SkillXpMultipliers.ElementAtOrDefault(id) ?? 1f;
         return (baseVal, baseInt, delta, xpFrac, raceMult);
     }
+
+    /// <summary>
+    /// The colour of a skill's number: its level's (<see cref="TierColours.Skill"/>) with <paramref name="skillColours"/>, else the panel's own.
+    /// </summary>
+    static Vector4 LevelInk(KitCanvas canvas, bool skillColours, int level) =>
+        skillColours ? TierColours.Skill(level, canvas.Tokens) : canvas.Tokens.PaperLight;
 
     /// <summary>
     /// Returns whether any vanilla stat in <paramref name="stats"/> currently has a non-zero effective modifier delta.

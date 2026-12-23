@@ -36,7 +36,7 @@ internal sealed class MeitouBuildWindow
     /// <summary>
     /// Logical size of the bottom-left Building Selector plate.
     /// </summary>
-    const float SelectorWidth = 532f, SelectorHeight = 304f;
+    internal const float SelectorWidth = 532f, SelectorHeight = 304f;
 
     /// <summary>
     /// Logical width of the compact Building Details plate placed immediately right of the selector.
@@ -47,6 +47,22 @@ internal sealed class MeitouBuildWindow
     /// Logical size of the compact bottom-right Actions plate.
     /// </summary>
     const float ActionsWidth = 348f, ActionsHeight = 236f;
+
+    /// <summary>
+    /// How much larger the phone layout (<see cref="MobileHud"/>) draws the plates' content. The selector keeps its size, so more of its lists
+    /// is scrolled to; the actions plate, which has nothing to scroll, grows as much.
+    /// </summary>
+    const float MobileContent = 1.5f;
+
+    /// <summary>
+    /// The details plate's width in the phone layout, for its larger text.
+    /// </summary>
+    const float MobileDetailsWidth = 370f;
+
+    /// <summary>
+    /// Number of icon tile columns in the phone layout, whose tiles have to hold larger labels.
+    /// </summary>
+    const int MobileGridColumns = 3;
 
     /// <summary>
     /// Number of icon tile columns in the bottom-left building/furniture grid view.
@@ -61,6 +77,7 @@ internal sealed class MeitouBuildWindow
     static readonly ulong IdCatScroll = KitMotion.Id(0x7102u);
     static readonly ulong IdGridScroll = KitMotion.Id(0x7103u);
     static readonly ulong IdDescScroll = KitMotion.Id(0x7104u);
+    static readonly ulong IdMaterialsScroll = KitMotion.Id(0x711Fu);
     static readonly ulong IdVariantPrev = KitMotion.Id(0x7105u);
     static readonly ulong IdVariantNext = KitMotion.Id(0x7106u);
     static readonly ulong IdFloorDown = KitMotion.Id(0x7107u);
@@ -292,7 +309,10 @@ internal sealed class MeitouBuildWindow
         if (!wantsDetails && _detailsProgress <= 0.001f) _lastBuilding = null;
 
         // Resolve plate rectangles from HudLayoutConfig so HUD Edit Mode can reposition & scale each Build Mode plate.
-        float totalNeeded = (SelectorWidth + DetailsWidth + ActionsWidth + PlateGap * 2f + Margin * 2f) * s;
+        float content = player.MobileHud ? MobileContent : 1f;
+        float detailsW = player.MobileHud ? MobileDetailsWidth : DetailsWidth;
+        float actionsW = ActionsWidth * content;
+        float totalNeeded = (SelectorWidth + detailsW + actionsW + PlateGap * 2f + Margin * 2f) * s;
         float fit = totalNeeded > viewportW ? MathF.Max(0.65f, viewportW / totalNeeded) : 1f;
         float ps = s * fit;
 
@@ -301,8 +321,8 @@ internal sealed class MeitouBuildWindow
         var actPlace = layout.GetOrCreate(HudLayoutConfig.BuildActionsId);
 
         var selectorR = selPlace.ResolveRect(viewportW, viewportH, SelectorWidth, SelectorHeight, ps);
-        var detailsR = detPlace.ResolveRect(viewportW, viewportH, DetailsWidth, SelectorHeight, ps);
-        var actionsR = actPlace.ResolveRect(viewportW, viewportH, ActionsWidth, ActionsHeight, ps);
+        var detailsR = detPlace.ResolveRect(viewportW, viewportH, detailsW, SelectorHeight, ps);
+        var actionsR = actPlace.ResolveRect(viewportW, viewportH, actionsW, ActionsHeight * content, ps);
         LastSelectorBounds = selectorR;
         LastDetailsBounds = detailsR;
         LastActionsBounds = actionsR;
@@ -330,13 +350,13 @@ internal sealed class MeitouBuildWindow
 
         // Soft bottom vignette behind the corner plates.
         canvas.Scale = ps;
-        canvas.Vignette(viewportW, viewportH, SelectorWidth + DetailsWidth, ActionsWidth);
+        canvas.Vignette(viewportW, viewportH, SelectorWidth + detailsW, actionsW);
 
         // Bottom-left Building Selector (search + categories + 5-col icon grid).
         if (selPlace.Visible || editPreview)
         {
-            canvas.Scale = ps * selPlace.Scale;
-            DrawSelectorPlate(canvas, player, selectorR, ps * selPlace.Scale, interactive);
+            canvas.Scale = ps * selPlace.Scale * content;
+            DrawSelectorPlate(canvas, player, selectorR, canvas.Scale, interactive);
         }
 
         // Building Details plate (with soft horizontal glide on first selection).
@@ -345,10 +365,10 @@ internal sealed class MeitouBuildWindow
         {
             float dEase = 1f - MathF.Pow(1f - _detailsProgress, 3f);
             float dSlideX = editPreview ? 0f : -(1f - dEase) * DetailsSlidePx * ps;
-            canvas.Scale = ps * detPlace.Scale;
+            canvas.Scale = ps * detPlace.Scale * content;
             canvas.Renderer.PushOffset(new Vector2(dSlideX, 0f));
             canvas.Renderer.PushOpacity(dEase);
-            DrawDetailsPlate(canvas, player, shownBuilding, detailsR, ps * detPlace.Scale, interactive);
+            DrawDetailsPlate(canvas, player, shownBuilding, detailsR, canvas.Scale, interactive);
             canvas.Renderer.PopOpacity();
             canvas.Renderer.PopOffset();
         }
@@ -356,10 +376,10 @@ internal sealed class MeitouBuildWindow
         // Bottom-right compact Actions plate + floating error banner when placement is blocked.
         if (actPlace.Visible || editPreview)
         {
-            canvas.Scale = ps * actPlace.Scale;
-            DrawActionsPlate(canvas, player, actionsR, ps * actPlace.Scale, interactive);
+            canvas.Scale = ps * actPlace.Scale * content;
+            DrawActionsPlate(canvas, player, actionsR, canvas.Scale, interactive);
             if (interactive && player.Build.BuildMessage is { Length: > 0 } msg)
-                DrawErrorBanner(canvas, msg, actionsR, ps * actPlace.Scale);
+                DrawErrorBanner(canvas, msg, actionsR, canvas.Scale);
         }
 
         canvas.Renderer.PopOpacity();
@@ -780,10 +800,11 @@ internal sealed class MeitouBuildWindow
         float pad = 4f * s;
         float gap = 4f * s;
         float scrollReserve = 9f * s;
-        float tileW = (r.Width - pad * 2f - scrollReserve - gap * (GridColumns - 1)) / GridColumns;
+        int columns = player.MobileHud ? MobileGridColumns : GridColumns;
+        float tileW = (r.Width - pad * 2f - scrollReserve - gap * (columns - 1)) / columns;
         float tileH = tileW + 6f * s;
 
-        int rows = (groups.Count + GridColumns - 1) / GridColumns;
+        int rows = (groups.Count + columns - 1) / columns;
         float contentH = pad * 2f + rows * tileH + Math.Max(0, rows - 1) * gap;
         float scroll = canvas.Input.Scroll(IdGridScroll, r, contentH, stepPx: tileH * 0.9f, barPadY: 4f * s, barHitW: 14f * s);
 
@@ -796,8 +817,8 @@ internal sealed class MeitouBuildWindow
 
         for (int i = 0; i < groups.Count; i++)
         {
-            int col = i % GridColumns;
-            int row = i / GridColumns;
+            int col = i % columns;
+            int row = i / columns;
             float tx = r.X + pad + col * (tileW + gap);
             float ty = r.Y + pad + row * (tileH + gap) - scroll;
             if (ty + tileH < r.Y || ty > r.Y + r.Height) continue;
@@ -924,7 +945,8 @@ internal sealed class MeitouBuildWindow
     }
 
     /// <summary>
-    /// Draws each material requirement with its borderless aspect-preserved item icon alongside estimated build time.
+    /// Draws each material requirement with its borderless aspect-preserved item icon alongside estimated build time, scrollable where the well
+    /// is too low for them.
     /// </summary>
     static void DrawMaterialsAndStats(KitCanvas canvas, PlayerInterface player, BuildingBuildData building, UiRect r, float s)
     {
@@ -935,11 +957,17 @@ internal sealed class MeitouBuildWindow
         float rowH = 26f * s;
         float iconMaxW = 36f * s;
         float iconMaxH = 22f * s;
+        float timeH = 20f * s;
         float px = 11.5f * s;
         float lh = canvas.Renderer.LineHeight(px);
-        float y = r.Y + pad;
 
-        canvas.Renderer.PushClip(new UiRect(r.X + 1f, r.Y + 1f, r.Width - 2f, r.Height - 2f));
+        var well = r;
+        float contentH = pad * 2f + Math.Max(1, building.Materials.Count) * rowH + 4f * s + timeH;
+        float scroll = canvas.Input.Scroll(IdMaterialsScroll, well, contentH, stepPx: rowH, barPadY: 4f * s, barHitW: 14f * s);
+        if (contentH > well.Height + 1f) r = r with { Width = r.Width - 9f * s };
+        float y = r.Y + pad - scroll;
+
+        canvas.Renderer.PushClip(new UiRect(well.X + 1f, well.Y + 1f, well.Width - 2f, well.Height - 2f));
 
         if (building.Materials.Count == 0)
         {
@@ -973,11 +1001,13 @@ internal sealed class MeitouBuildWindow
 
         int hours = BuildMenu.EstimatedHours(building);
         string hrsText = Loc.Plural("{1,num} hr", "{1,num} hrs", hours, hours);
-        float timeH = 20f * s;
-        canvas.Renderer.DrawText(Loc.Tr("Estimated build time:"), r.X + pad, y + (timeH - lh) * 0.5f, 11.5f * s, t.GreyedBright);
-        canvas.DrawRightText(hrsText, new UiRect(r.X + pad, y, r.Width - pad * 2f, timeH), 11.5f * s, t.PaperLight);
+        float labelMaxW = r.Width - pad * 2f - canvas.Renderer.MeasureText(hrsText, px) - 6f * s;
+        string timeLabel = canvas.Renderer.FitText(Loc.Tr("Estimated build time:"), labelMaxW, px);
+        canvas.Renderer.DrawText(timeLabel, r.X + pad, y + (timeH - lh) * 0.5f, px, t.GreyedBright);
+        canvas.DrawRightText(hrsText, new UiRect(r.X + pad, y, r.Width - pad * 2f, timeH), px, t.PaperLight);
 
         canvas.Renderer.PopClip();
+        canvas.Scrollbar(IdMaterialsScroll, well, contentH, insetRight: 3f, padY: 4f);
     }
 
     /// <summary>

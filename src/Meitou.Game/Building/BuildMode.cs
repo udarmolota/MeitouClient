@@ -896,6 +896,11 @@ sealed class BuildMode(PlayerInterface player)
     }
 
     /// <summary>
+    /// Whether the key that turns the building held, right or left, is down.
+    /// </summary>
+    internal bool TurnHeld(bool right) => BuildHeld(right ? InputAction.BuildRotateRight : InputAction.BuildRotateLeft);
+
+    /// <summary>
     /// Whether a key bound to <paramref name="action"/> is held (checking modifiers for chord bindings).
     /// </summary>
     bool BuildHeld(InputAction action)

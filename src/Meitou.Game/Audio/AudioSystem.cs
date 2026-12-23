@@ -223,6 +223,15 @@ public sealed class AudioSystem : IDisposable
     }
 
     /// <summary>
+    /// Holds every sound, the music too, where it is (the game is out of sight), or lets them go on.
+    /// </summary>
+    public bool Held
+    {
+        get => _output.Held;
+        set => _output.Held = value;
+    }
+
+    /// <summary>
     /// Whether <see cref="SetPaused"/> last paused.
     /// </summary>
     public bool Paused => _paused;

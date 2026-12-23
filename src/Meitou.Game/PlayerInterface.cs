@@ -593,6 +593,16 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     public bool NoAnimations { get; set; }
 
     /// <summary>
+    /// <c>--mobile-hud</c>: the Meitou HUD's phone layout (<see cref="Ui.Hud.MobileHud"/>), the command dock's parts larger and one at a time.
+    /// False in the Faithful style, which has no such layout, whatever was asked for.
+    /// </summary>
+    public bool MobileHud
+    {
+        get => field && NativeMeitouHud;
+        set;
+    }
+
+    /// <summary>
     /// The lockpick pointer's chance label shows 0 below the minimum pick chance, as the Pick Lock row does (<see cref="UserConfig.FixLockpickLabel"/>);
     /// off, it shows the bare chance as in the original.
     /// </summary>
@@ -2087,6 +2097,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         Furniture.UpdateDummy();
         Furniture.UpdateSeat();
         WorldMap.UpdateMap();
+        if (Build.Active) Ui.Hud.MobileKeys.KeepPointer();
         if (!final) Build.UpdateBuild();
         if (!final) Formations.Update();
         if (!Steering || InstantMove || OverHud(Mouse)) return;   // a teleport happens on the press, not every frame

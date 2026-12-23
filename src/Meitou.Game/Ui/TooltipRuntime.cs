@@ -2163,6 +2163,12 @@ sealed class TooltipRuntime(PlayerInterface player)
     }
 
     /// <summary>
+    /// The price of one piece of the item registered under <paramref name="itemKey"/>, as its tooltip gives it outside a trade; null without one.
+    /// </summary>
+    internal int? ItemPrice(string itemKey) =>
+        ItemTips.TryGetValue(itemKey, out var tip) && player.PricesOf?.Invoke(tip) is { } prices ? prices.Value : null;
+
+    /// <summary>
     /// An armour line (<see cref="ArmourTooltip"/>, docs/game/ui-screens.md "Item tooltip") as a tooltip row: a statistic's or effect's label in the
     /// title colour, a grade in its grade's colour, an effect's value in the bad colour below neutral and the good colour above.
     /// </summary>

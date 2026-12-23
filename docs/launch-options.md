@@ -195,6 +195,7 @@ run lists none; only their managed wrapper assemblies are mapped).
 | `--renderer <vulkan\|metal>` | `vulkan` or `metal` | `vulkan` | Chooses the graphics backend. Metal is macOS only; the launcher sets this automatically. |
 | `--metal-gpu-budget <MB>` | MB (> 0) | `MEITOU_METAL_GPU_BUDGET_MB`, or 1/3 of Mac RAM (`5120` to `10240`) | Sets Metal's GPU memory guard ceiling for this session. Overrides the environment variable. |
 | `--ui <faithful\|meitou>` | `faithful` or `meitou` | `meitou.user.json` (`meitou`) | Switches UI style independently of graphics settings. |
+| `--mobile-hud` | | off | Meitou HUD phone layout for the run: the command dock's utility strip larger at the top centre, and a right-edge rail that opens its menus or its orders (stances, run speed, jobs, field actions) larger, one at a time; a panel closes with its cross, its rail button or Esc. |
 | `--ui-showcase` | | off | With `--screenshot`: captures HUD, inventory, stats, map, menus, trade, and dialogue in the active UI style. |
 | `--ui-panel <name>` | panel name | none | With `--screenshot`: opens a specific UI panel (`hud`, `hud-expanded`, `inventory`, `stats`, `overview`, `menu`, `title`, ...). |
 | `--settings-showcase` | | off | With `--screenshot`: captures screenshots of the Settings Graphics page (tabs, presets, Save As, Low quality, Faithful). |

@@ -64,6 +64,20 @@ public sealed unsafe class AudioOutput : IDisposable
     bool _failed;
 
     /// <summary>
+    /// While set the blocks are silence and the mixer is not asked: every sound stands still and goes on from there.
+    /// </summary>
+    volatile bool _held;
+
+    /// <summary>
+    /// Holds every sound where it is, or lets them go on.
+    /// </summary>
+    public bool Held
+    {
+        get => _held;
+        set => _held = value;
+    }
+
+    /// <summary>
     /// The sample rate the blocks are played at, in Hz.
     /// </summary>
     public int SampleRate { get; }
@@ -141,7 +155,7 @@ public sealed unsafe class AudioOutput : IDisposable
         void Queue(uint buffer)
         {
             Array.Clear(mix);
-            if (!_failed)
+            if (!_failed && !_held)
             {
                 // A fault in the mixer stops the sound, never the host: report it once and play silence from then on.
                 try

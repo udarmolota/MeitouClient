@@ -1679,6 +1679,7 @@ sealed class GameLoop(GameHost host)
         _display.BeginLatencyFrame();   // DLSS frame generation's Reflex: before the input is read
         _window?.DoEvents();
         if (_window?.IsClosing == true) return false;
+        if (OperatingSystem.IsAndroid()) HoldWhileHidden();
         ApplyModeOnFocus();
         if (host.RunStopping())
         {
@@ -1726,6 +1727,36 @@ sealed class GameLoop(GameHost host)
         if (!_display.VSync && _fpsLimit > 0) GameLoop.Limit(_frame, now, (_frameGen is { Enabled: true } ? 2.0 : 1.0) / _fpsLimit);
         return true;
     }
+
+    /// <summary>
+    /// Android, with the app in the background (the window has no area): the player's own world stands still, with its sounds, until the app is back,
+    /// so nothing happens unseen. A multiplayer game and a loading go on, without a picture.
+    /// </summary>
+    void HoldWhileHidden()
+    {
+        if (!WindowHidden()) return;
+
+        if (host.LocalWorld is null || host.Servers.HostsServer || host.ServerHub is not null || host.Transitions.Covered)
+        {
+            Thread.Sleep(30);
+            return;
+        }
+
+        if (host.Sound.Audio is { } sounds) sounds.Held = true;
+        while (WindowHidden() && !_window!.IsClosing)
+        {
+            Thread.Sleep(50);
+            _window.DoEvents();
+        }
+
+        if (host.Sound.Audio is { } back) back.Held = false;
+        _last = _frame.Elapsed.TotalSeconds - 1.0 / 60;
+    }
+
+    /// <summary>
+    /// Whether the window has no area to draw in (minimised).
+    /// </summary>
+    bool WindowHidden() => _window is { } window && (window.FramebufferSize.X <= 0 || window.FramebufferSize.Y <= 0);
 
     /// <summary>
     /// The frame's time for the counters and the scripted runs; returns the time the simulation advances by (a recording cinema's frame, else the

@@ -8052,6 +8052,24 @@ msgstr "Рамки качества предметов"
 msgid "Colors item borders with a subtle inward glow based on weapon and armor quality."
 msgstr "Окрашивает рамки предметов с мягким внутренним свечением в зависимости от качества оружия и брони."
 
+msgid "Item price borders"
+msgstr "Рамки по цене предметов"
+
+msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
+msgstr "Окрашивает рамки предметов по цене одной штуки: зелёная от c.500, синяя от c.2000, золотая от c.8000. Предметы с рамкой качества сохраняют её."
+
+msgid "Skill colors"
+msgstr "Цвета навыков"
+
+msgid "Colors skill numbers by level: grey below 20, plain from 20, green from 40, blue from 60, gold from 80."
+msgstr "Окрашивает числа навыков по уровню: серый до 20, обычный от 20, зелёный от 40, синий от 60, золотой от 80."
+
+msgid "Colored body bars"
+msgstr "Цветные полоски тела"
+
+msgid "Draws the body part bars in flat colors (flesh green, robotic limbs blue, hunger amber) instead of the paper look."
+msgstr "Рисует полоски частей тела ровными цветами (плоть зелёная, роботизированные конечности синие, голод янтарный) вместо бумажного вида."
+
 msgid "Custom start"
 msgstr "Свой старт"
 
@@ -9914,6 +9932,12 @@ msgstr "Рамка показывает чужих"
 msgid "A box drawn over no characters of yours but over another faction's shows that character in the panels at the bottom left, as a click on it does. In the game the box selects only your own."
 msgstr "Рамка выделения, в которую не попал ни один ваш персонаж, но попал персонаж другой фракции, показывает его на панелях слева внизу, как щелчок по нему. В игре рамка выделяет только ваших."
 
+msgid "Under attack: {1}"
+msgstr "Нападение: {1}"
+
+msgid "Characters under attack: {1}"
+msgstr "Нападение на отряд: {1}"
+
 msgid "Attack move"
 msgstr "Атака с движением"
 
@@ -11756,3 +11780,24 @@ msgstr "Портреты в два ряда"
 
 msgid "Keep normal portrait sizes across two rows for larger squads when enough space fits."
 msgstr "Сохранять обычный размер портретов в два ряда для больших отрядов, если хватает места."
+
+msgid "Closes the open windows. With none open, opens the game menu."
+msgstr "Закрывает открытые окна. Если их нет, открывает меню игры."
+
+msgid "Hold and right click to queue orders one after another. Hold and click a character to add them to the selection."
+msgstr "Удерживайте и щёлкайте правой кнопкой, чтобы отдать несколько приказов по очереди. Удерживайте и щёлкните по персонажу, чтобы добавить его к выделению."
+
+msgid "Saves over the save you are playing, or into the quick save slot if it has none of its own."
+msgstr "Сохраняет поверх текущего сохранения, а если своего слота у игры нет, то в слот быстрого сохранения."
+
+msgid "Hold to show the names of the items on the ground, highlight building signs and outline the characters about."
+msgstr "Удерживайте, чтобы показать названия предметов на земле, подсветить вывески зданий и обвести персонажей вокруг."
+
+msgid "Hold and move the pointer to turn the camera. Hold and right click a fallen character to pick them up or put them down."
+msgstr "Удерживайте и двигайте указатель, чтобы поворачивать камеру. Удерживайте и щёлкните правой кнопкой по лежащему персонажу, чтобы поднять его или положить."
+
+msgid "The stances, movement speed, jobs and actions of the selected characters."
+msgstr "Стойки, скорость движения, работы и действия выбранных персонажей."
+
+msgid "While building: turn the held building left."
+msgstr "При строительстве: повернуть удерживаемое здание влево."

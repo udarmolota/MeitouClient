@@ -675,7 +675,11 @@ sealed class FrontendScreens(PlayerInterface player)
                 }
 
                 break;
-            case "OptionsButton": player.RaiseScreenAction(e); break;
+            case "OptionsButton":
+                // The settings' Resume goes back to the game in the phone layout, not to the game menu that opened them.
+                if (!title && player.MobileHud) player.FaithfulScreens.Close("menu");
+                player.RaiseScreenAction(e);
+                break;
             case Multiplayer.MultiplayerLayouts.TitleButton: player.MultiplayerDialog.Open(); break;
             case Multiplayer.MultiplayerLayouts.MenuButton:
                 player.FaithfulScreens.Close("menu");

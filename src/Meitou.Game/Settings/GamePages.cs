@@ -723,6 +723,24 @@ sealed class GamePages(SettingsMenu menu)
                 v => menu.Config.HudItemQualityBorders = v, OnOff: true),
             Depth: 1));
 
+        result.Add(new("Item price borders",
+            "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it.",
+            Toggle: new("Item price borders", () => menu.Config.HudItemPriceBorders,
+                v => menu.Config.HudItemPriceBorders = v, OnOff: true),
+            Depth: 1));
+
+        result.Add(new("Skill colors",
+            "Colors skill numbers by level: grey below 20, plain from 20, green from 40, blue from 60, gold from 80.",
+            Toggle: new("Skill colors", () => menu.Config.HudSkillColours,
+                v => menu.Config.HudSkillColours = v, OnOff: true),
+            Depth: 1));
+
+        result.Add(new("Colored body bars",
+            "Draws the body part bars in flat colors (flesh green, robotic limbs blue, hunger amber) instead of the paper look.",
+            Toggle: new("Colored body bars", () => string.Equals(menu.Config.HudBarColours, "colour", StringComparison.OrdinalIgnoreCase),
+                v => menu.Config.HudBarColours = v ? "colour" : "paper", OnOff: true),
+            Depth: 1));
+
         result.Add(new("Effective stat values",
             "Shows final modified stat totals in the character inspector (matching original Kenshi) instead of base trained levels.",
             Toggle: new("Effective stat values", () => menu.Config.HudEffectiveStats,

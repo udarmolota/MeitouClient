@@ -211,6 +211,27 @@ public sealed unsafe class VulkanDevice : IDisposable
     }
 
     /// <summary>
+    /// Makes the window's surface anew after it was lost (Android takes it away while the app is in the background) and destroys the lost one, whose
+    /// swapchain must be gone. False while the window has none to give; <see cref="Surface"/> is empty then.
+    /// </summary>
+    public bool RenewSurface()
+    {
+        if (_options.CreateSurface is not { } create) return false;
+
+        ReplaceSurface(default);
+        try
+        {
+            Surface = create(Instance);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"surface   not made again yet: {e.Message}");
+        }
+
+        return HasSurface;
+    }
+
+    /// <summary>
     /// The KHR_surface instance extension functions (null when headless).
     /// </summary>
     public KhrSurface? SurfaceExtension => _khrSurface;

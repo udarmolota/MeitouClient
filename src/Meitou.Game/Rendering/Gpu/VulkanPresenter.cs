@@ -75,6 +75,10 @@ public sealed unsafe class VulkanPresenter : IDisposable
     /// </summary>
     bool _vsync, _stale = true;
     /// <summary>
+    /// Whether the window's surface was lost: it and the swapchain are made anew at the next frame with a window (<see cref="Renew"/>).
+    /// </summary>
+    bool _surfaceLost;
+    /// <summary>
     /// Whether the driver may take the monitor for the window (<see cref="ExclusiveAllowed"/>).
     /// </summary>
     bool _exclusiveAllowed;
@@ -195,7 +199,8 @@ public sealed unsafe class VulkanPresenter : IDisposable
     public bool BeginFrame(int width, int height)
     {
         if (width <= 0 || height <= 0) return false;
-        if (_stale || width != _wantWidth || height != _wantHeight) Recreate(width, height);
+        if (_surfaceLost && !Renew()) return false;
+        if ((_stale || width != _wantWidth || height != _wantHeight) && !TryRecreate(width, height)) return false;
         var backbufferFormat = HdrActive ? InternalFormat.Rgba16F : InternalFormat.Rgba8;
         if (Backbuffer is not { } b || b.Desc.Width != width || b.Desc.Height != height || b.Desc.Format != backbufferFormat)
         {
@@ -226,6 +231,12 @@ public sealed unsafe class VulkanPresenter : IDisposable
             _stale = true;
             _acquiredImage = false;
             return true;   // draw anyway; nothing is shown
+        }
+
+        if (LostSurface(r))
+        {
+            _acquiredImage = false;
+            return true;
         }
 
         if (r is not (Result.Success or Result.SuboptimalKhr)) _device.Check(r, "vkAcquireNextImageKHR");
@@ -333,7 +344,7 @@ public sealed unsafe class VulkanPresenter : IDisposable
         {
             if (!SuboptimalIsNormal) _stale = true;
         }
-        else _device.Check(r, "vkQueuePresentKHR");
+        else if (!LostSurface(r)) _device.Check(r, "vkQueuePresentKHR");
         _acquiredImage = false;
     }
 
@@ -437,8 +448,10 @@ public sealed unsafe class VulkanPresenter : IDisposable
         }
         else if (FrameGeneration is null)
         {
-            VulkanException.Check(_khr.CreateSwapchain(_device.Device, &info, null, out _swapchain), "vkCreateSwapchainKHR");
-            if (old.Handle != 0) _khr.DestroySwapchain(_device.Device, old, null);
+            var r = _khr.CreateSwapchain(_device.Device, &info, null, out _swapchain);
+            if (r != Result.Success) _swapchain = default;
+            if (old.Handle != 0) _khr.DestroySwapchain(_device.Device, old, null);   // retired even when the new one failed
+            VulkanException.Check(r, "vkCreateSwapchainKHR");
         }
 
         uint imageCount = LoadSwapchainImages();
@@ -447,6 +460,47 @@ public sealed unsafe class VulkanPresenter : IDisposable
         (_wantWidth, _wantHeight) = (width, height);
         _stale = false;
         Console.WriteLine($"swapchain {_extent.Width}x{_extent.Height} {_format}{(HdrActive ? " HDR10" : "")}, {imageCount} images, {mode}");
+    }
+
+    /// <summary>
+    /// <see cref="Recreate"/>; false when the surface was lost meanwhile (the frame is skipped, the next one makes it anew).
+    /// </summary>
+    bool TryRecreate(int width, int height)
+    {
+        try
+        {
+            Recreate(width, height);
+            return true;
+        }
+        catch (VulkanException e) when (LostSurface(e.Result))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="r"/> says that the surface is gone, noted for <see cref="Renew"/>: what Android answers after the app was in the
+    /// background. Only for the driver's own swapchain; a frame-generation layer's keeps failing as before.
+    /// </summary>
+    bool LostSurface(Result r)
+    {
+        if (r != Result.ErrorSurfaceLostKhr || FrameGeneration is not null || StreamlineHooks is not null) return false;
+
+        _surfaceLost = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Makes the lost surface anew, its swapchain destroyed first; false while the window has none.
+    /// </summary>
+    bool Renew()
+    {
+        DropSwapchain();
+        if (!_device.RenewSurface()) return false;
+
+        _surfaceLost = false;
+        Console.WriteLine("surface   lost and made again");
+        return true;
     }
 
     /// <summary>

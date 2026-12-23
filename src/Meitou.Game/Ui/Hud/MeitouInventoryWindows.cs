@@ -33,7 +33,8 @@ internal sealed class MeitouInventoryWindows
     /// Renders all open inventory and container windows from <see cref="MyGuiScreenHost.LastFrame"/> in their exact Z-order onto
     /// <paramref name="canvas"/>; returns <see langword="true"/> if at least one window was drawn.
     /// </summary>
-    public bool Draw(KitCanvas canvas, PlayerInterface player, float baseScale, bool darkSlots = false, bool qualityBorders = false)
+    public bool Draw(KitCanvas canvas, PlayerInterface player, float baseScale, bool darkSlots = false, bool qualityBorders = false,
+        bool priceBorders = false)
     {
         if (HudComposer.HardHidden(player)) return false;
 
@@ -56,7 +57,8 @@ internal sealed class MeitouInventoryWindows
                 && hitCtrl.Properties.TryGetValue(TooltipRuntime.ItemTipKey, out string? tipKey)
                 ? tipKey
                 : null;
-            DrawScreen(canvas, player, frame.Id, frame.Controls, ptr, baseScale, darkSlots, qualityBorders, hoveredItem);
+            DrawScreen(canvas, player, frame.Id, frame.Controls, ptr, baseScale, darkSlots, qualityBorders, priceBorders,
+                hoveredItem);
             drewAny = true;
         }
 
@@ -72,7 +74,7 @@ internal sealed class MeitouInventoryWindows
     /// Renders one arranged inventory/container screen from its <paramref name="controls"/> using <see cref="KitCanvas"/>.
     /// </summary>
     static void DrawScreen(KitCanvas canvas, PlayerInterface player, string screenId, IReadOnlyList<UiControl> controls, Vector2 ptr, float s,
-        bool darkSlots, bool qualityBorders, string? hoveredItem)
+        bool darkSlots, bool qualityBorders, bool priceBorders, string? hoveredItem)
     {
         var win = controls.FirstOrDefault(c => c.Type == "Window");
         if (win is null) return;
@@ -146,7 +148,7 @@ internal sealed class MeitouInventoryWindows
             }
             else if (IsItemBackground(c))
             {
-                DrawItemBackground(canvas, player, c, hoveredItem, qualityBorders, s);
+                DrawItemBackground(canvas, player, c, hoveredItem, qualityBorders, priceBorders, s);
             }
             else if (IsItemIcon(c))
             {
@@ -363,23 +365,22 @@ internal sealed class MeitouInventoryWindows
 
     /// <summary>
     /// Draws a vanilla-style translucent black item background (<c>rgba(0, 0, 0, 0.50)</c>) with exact hover highlight matching the topmost
-    /// pickable item control, plus an optional quality-colored border with a subtle inward fade when <paramref name="qualityBorders"/> is enabled.
+    /// pickable item control, plus an optional border with a subtle inward fade in the item's quality colour (<paramref name="qualityBorders"/>), or
+    /// without one in its price's (<paramref name="priceBorders"/>).
     /// </summary>
-    static void DrawItemBackground(KitCanvas canvas, PlayerInterface player, UiControl c, string? hoveredItem, bool qualityBorders, float s)
+    static void DrawItemBackground(KitCanvas canvas, PlayerInterface player, UiControl c, string? hoveredItem, bool qualityBorders,
+        bool priceBorders, float s)
     {
         const string suffix = "-background";
         string itemKey = c.Name.Length > suffix.Length ? c.Name[..^suffix.Length] : "";
         bool hovered = hoveredItem is not null && string.Equals(itemKey, hoveredItem, StringComparison.Ordinal);
 
         var bg = new Vector4(0f, 0f, 0f, hovered ? 0.42f : 0.50f);
-        int? grade = qualityBorders && itemKey.Length > 0 ? player.TooltipRuntime.ItemGrade(itemKey) : null;
-
-        if (grade is { } g)
+        if (ItemBorderColour(player, itemKey, qualityBorders, priceBorders) is { } col)
         {
-            var col = ItemQualityColour(g);
             canvas.Renderer.Rect(c.Bounds, bg);
 
-            // Slight inward fade along all four edges from the quality border.
+            // Slight inward fade along all four edges from the border.
             float step = MathF.Max(1.5f, MathF.Round(1.8f * s));
             float boost = hovered ? 1.35f : 1.0f;
             float[] alphas = [0.22f, 0.12f, 0.055f, 0.022f];
@@ -402,6 +403,18 @@ internal sealed class MeitouInventoryWindows
             canvas.Renderer.Rect(c.Bounds, bg, 0f, canvas.Tokens.PaperLight with { W = 0.65f }, 1f);
         else
             canvas.Renderer.Rect(c.Bounds, bg);
+    }
+
+    /// <summary>
+    /// The border colour of the item registered under <paramref name="itemKey"/>: its quality's, else its price's (<see cref="TierColours.Price"/>),
+    /// each only when its setting is on; null for none.
+    /// </summary>
+    static Vector4? ItemBorderColour(PlayerInterface player, string itemKey, bool qualityBorders, bool priceBorders)
+    {
+        if (itemKey.Length == 0) return null;
+        if (qualityBorders && player.TooltipRuntime.ItemGrade(itemKey) is { } grade) return ItemQualityColour(grade);
+
+        return priceBorders && player.TooltipRuntime.ItemPrice(itemKey) is { } price ? TierColours.Price(price) : null;
     }
 
     /// <summary>

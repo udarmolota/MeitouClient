@@ -8049,6 +8049,24 @@ msgstr "Bordi qualità oggetti"
 msgid "Colors item borders with a subtle inward glow based on weapon and armor quality."
 msgstr "Colora i bordi degli oggetti con un leggero bagliore interno in base alla qualità di armi e armature."
 
+msgid "Item price borders"
+msgstr "Bordi per prezzo degli oggetti"
+
+msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
+msgstr "Colora i bordi degli oggetti in base al prezzo di un'unità: verde da c.500, blu da c.2.000, oro da c.8.000. Gli oggetti con un bordo di qualità lo mantengono."
+
+msgid "Skill colors"
+msgstr "Colori delle abilità"
+
+msgid "Colors skill numbers by level: grey below 20, plain from 20, green from 40, blue from 60, gold from 80."
+msgstr "Colora i valori delle abilità in base al livello: grigio sotto 20, normale da 20, verde da 40, blu da 60, oro da 80."
+
+msgid "Colored body bars"
+msgstr "Barre del corpo colorate"
+
+msgid "Draws the body part bars in flat colors (flesh green, robotic limbs blue, hunger amber) instead of the paper look."
+msgstr "Disegna le barre delle parti del corpo in tinte unite (carne verde, arti robotici blu, fame ambra) invece dell'aspetto cartaceo."
+
 msgid "Custom start"
 msgstr "Inizio personalizzato"
 
@@ -9910,6 +9928,12 @@ msgstr "La selezione a riquadro ispeziona"
 msgid "A box drawn over no characters of yours but over another faction's shows that character in the panels at the bottom left, as a click on it does. In the game the box selects only your own."
 msgstr "Un riquadro che non comprende nessuno dei tuoi personaggi ma uno di un'altra fazione mostra quel personaggio nei pannelli in basso a sinistra, come un clic su di esso. Nel gioco il riquadro seleziona solo i tuoi."
 
+msgid "Under attack: {1}"
+msgstr "Sotto attacco: {1}"
+
+msgid "Characters under attack: {1}"
+msgstr "Personaggi sotto attacco: {1}"
+
 msgid "Attack move"
 msgstr "Attacco in movimento"
 
@@ -11752,3 +11776,24 @@ msgstr "Ritratti su due righe"
 
 msgid "Keep normal portrait sizes across two rows for larger squads when enough space fits."
 msgstr "Mantieni le dimensioni normali dei ritratti su due righe per le squadre numerose quando c'è spazio a sufficienza."
+
+msgid "Closes the open windows. With none open, opens the game menu."
+msgstr "Chiude le finestre aperte. Se non ce ne sono, apre il menu di gioco."
+
+msgid "Hold and right click to queue orders one after another. Hold and click a character to add them to the selection."
+msgstr "Tieni premuto e fai clic destro per accodare gli ordini uno dopo l'altro. Tieni premuto e fai clic su un personaggio per aggiungerlo alla selezione."
+
+msgid "Saves over the save you are playing, or into the quick save slot if it has none of its own."
+msgstr "Salva sopra il salvataggio in uso, oppure nello slot di salvataggio rapido se non ne ha uno proprio."
+
+msgid "Hold to show the names of the items on the ground, highlight building signs and outline the characters about."
+msgstr "Tieni premuto per mostrare i nomi degli oggetti a terra, evidenziare le insegne degli edifici e contornare i personaggi intorno."
+
+msgid "Hold and move the pointer to turn the camera. Hold and right click a fallen character to pick them up or put them down."
+msgstr "Tieni premuto e muovi il puntatore per ruotare la visuale. Tieni premuto e fai clic destro su un personaggio a terra per raccoglierlo o posarlo."
+
+msgid "The stances, movement speed, jobs and actions of the selected characters."
+msgstr "Le posture, la velocità di movimento, i lavori e le azioni dei personaggi selezionati."
+
+msgid "While building: turn the held building left."
+msgstr "Durante la costruzione: ruota a sinistra l'edificio tenuto."

@@ -402,6 +402,13 @@ sealed class UserConfig
     public bool HudItemQualityBorders { get; set; }
 
     /// <summary>
+    /// Whether inventory and container items display borders coloured by the price of one piece (default false); an item with a quality border keeps
+    /// that one.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool HudItemPriceBorders { get; set; }
+
+    /// <summary>
     /// Squad bar background style: <c>frameless</c> (default) or <c>solid</c>.
     /// </summary>
     [BenchmarkNeutral]
@@ -467,6 +474,12 @@ sealed class UserConfig
     /// </summary>
     [BenchmarkNeutral]
     public bool HudEffectiveStats { get; set; } = true;
+
+    /// <summary>
+    /// Whether the Meitou inspector and stats window colour a skill's number by its level (default false).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool HudSkillColours { get; set; }
 
     /// <summary>
     /// Active Meitou UI theme ID (<c>meitou</c> default, built-in or mod-supplied).
