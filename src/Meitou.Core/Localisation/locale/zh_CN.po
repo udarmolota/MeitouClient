@@ -8873,6 +8873,12 @@ msgstr "物品价格边框"
 msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
 msgstr "按单件价格为物品边框着色：c.500 起为绿色，c.2,000 起为蓝色，c.8,000 起为金色。已有品质边框的物品保持不变。"
 
+msgid "Reset window positions"
+msgstr "重置窗口位置"
+
+msgid "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places."
+msgstr "物品栏、交易、搜刮和建筑窗口会在你上次拖动到的位置打开。此操作会将它们恢复到默认位置。"
+
 msgid "Skill colors"
 msgstr "技能颜色"
 

@@ -31,6 +31,7 @@ sealed class PlayerInterfaceServices(GameHost host)
         ConnectSaves(ui);
         ConnectMultiplayer(ui);
         ConnectInfoPanel(ui);
+        ConnectWindowPlaces(ui);
         ConnectVoice(ui);
         ui.InventoryWindows.SplitStacks = host.Config.SplitStacks;
 
@@ -125,6 +126,15 @@ sealed class PlayerInterfaceServices(GameHost host)
     {
         ui.InfoExpanded = host.Config.KeepInfoPanel && host.Config.InfoPanelExtended;
         ui.InfoExpandedChanged = KeepInfoPanelState;
+    }
+
+    /// <summary>
+    /// The windows open where the player last dragged them; each drag is written at once.
+    /// </summary>
+    void ConnectWindowPlaces(PlayerInterface ui)
+    {
+        ui.WindowPlaces.Stored = host.Config.WindowPlaces ??= [];
+        ui.WindowPlaces.Save = host.Config.Save;
     }
 
     /// <summary>

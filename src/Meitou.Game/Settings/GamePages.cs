@@ -581,6 +581,9 @@ sealed class GamePages(SettingsMenu menu)
             "The mods an item or building comes from, shown at the bottom of the item tooltip and the building description.",
             Toggle: new("Show mod information", () => menu.Config.ShowModInformation,
                 v => menu.Player.ShowModInformation = menu.Config.ShowModInformation = v, OnOff: true)));
+        result.Add(new("Reset window positions",
+            "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places.",
+            Run: () => menu.Player.InventoryLayout.ForgetPlaces(), RunLabel: "Reset"));
         result.Add(new("Highlight idle portraits",
             "Highlights a squad member's portrait when the character is idle with no active task.",
             Toggle: new("Highlight idle portraits", () => menu.Config.HighlightIdlePortraits,

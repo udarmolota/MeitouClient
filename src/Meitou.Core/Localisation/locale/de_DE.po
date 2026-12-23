@@ -8055,6 +8055,12 @@ msgstr "Preisrahmen für Gegenstände"
 msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
 msgstr "Färbt Gegenstandsrahmen nach dem Stückpreis: grün ab c.500, blau ab c.2.000, gold ab c.8.000. Gegenstände mit Qualitätsrahmen behalten ihn."
 
+msgid "Reset window positions"
+msgstr "Fensterpositionen zurücksetzen"
+
+msgid "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places."
+msgstr "Inventar-, Handels-, Plünder- und Gebäudefenster öffnen sich dort, wohin du sie zuletzt gezogen hast. Dies setzt sie an ihre üblichen Plätze zurück."
+
 msgid "Skill colors"
 msgstr "Farbige Fertigkeiten"
 

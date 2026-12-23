@@ -125,10 +125,12 @@ sealed class TradeWindows(PlayerInterface player)
     /// <summary>
     /// The trade's windows side by side from the top left (<c>FUN_1406e4960</c>, <b>Observed</b> by decompile and the reference screenshot): a margin
     /// of 5 % of the smaller screen side from the top and the left, then the bag (when open), the character and the trader, each starting where the
-    /// previous one ends.
+    /// previous one ends. A trade the player has dragged before starts where that puts it (<see cref="InventoryLayout.PlaceRememberedRow"/>).
     /// </summary>
     internal void PlaceTradeWindows()
     {
+        if (player.InventoryLayout.PlaceRememberedRow(InventoryLayout.TradeKey, ["bag", "inventory", "trader"])) return;
+
         var frames = player.FaithfulScreens.Arrange(player.Width, player.Height, player.ScreenRouter.BindFaithfulScreen,
             player.ScreenRouter.AddFaithfulContent);
 

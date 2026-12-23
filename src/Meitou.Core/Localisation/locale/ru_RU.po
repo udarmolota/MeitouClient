@@ -8058,6 +8058,12 @@ msgstr "Рамки по цене предметов"
 msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
 msgstr "Окрашивает рамки предметов по цене одной штуки: зелёная от c.500, синяя от c.2000, золотая от c.8000. Предметы с рамкой качества сохраняют её."
 
+msgid "Reset window positions"
+msgstr "Вернуть окна на место"
+
+msgid "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places."
+msgstr "Окна инвентаря, торговли, обыска и построек открываются там, куда вы их сдвинули в последний раз. Кнопка возвращает их на обычные места."
+
 msgid "Skill colors"
 msgstr "Цвета навыков"
 

@@ -8055,6 +8055,12 @@ msgstr "Bordures selon le prix"
 msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
 msgstr "Colore les bordures des objets selon le prix d'une unité : vert dès c.500, bleu dès c.2 000, or dès c.8 000. Les objets ayant une bordure de qualité la gardent."
 
+msgid "Reset window positions"
+msgstr "Réinitialiser la position des fenêtres"
+
+msgid "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places."
+msgstr "Les fenêtres d'inventaire, de commerce, de pillage et de bâtiment s'ouvrent là où vous les avez déplacées en dernier. Ceci les remet à leur place habituelle."
+
 msgid "Skill colors"
 msgstr "Couleurs des compétences"
 

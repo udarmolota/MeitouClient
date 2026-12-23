@@ -488,6 +488,21 @@ internal static class MeitouPanelHelpers
     }
 
     /// <summary>
+    /// <see cref="AdvanceHeaderDrag(KitCanvas, float, ref bool, ref Vector2, Vector2, Vector2)"/> for a window whose place is kept under
+    /// <paramref name="key"/>: a drag that ends is remembered, and between drags the window is where it was left.
+    /// </summary>
+    internal static void AdvanceHeaderDrag(KitCanvas canvas, float scale, WindowPlaces places, string key, ref bool dragging, ref Vector2 dragOffset,
+        Vector2 dragStartMouse, Vector2 dragStartOffset)
+    {
+        bool was = dragging;
+        AdvanceHeaderDrag(canvas, scale, ref dragging, ref dragOffset, dragStartMouse, dragStartOffset);
+        if (dragging) return;
+
+        if (was && dragOffset != dragStartOffset) places.Remember(key, new(key, dragOffset.X, dragOffset.Y));
+        dragOffset = places.Offset(key);
+    }
+
+    /// <summary>
     /// Starts a native Meitou window header drag when the left button is pressed inside <paramref name="dragArea"/>.
     /// </summary>
     internal static void BeginHeaderDrag(KitCanvas canvas, ulong id, UiRect dragArea, ref bool dragging,

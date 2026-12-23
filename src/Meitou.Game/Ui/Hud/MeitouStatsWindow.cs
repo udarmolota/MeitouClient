@@ -160,7 +160,8 @@ internal sealed class MeitouStatsWindow
 
         var lead = player.Selected().FirstOrDefault();
         float slideY = (1f - ease) * OpenSlidePx * s;
-        MeitouPanelHelpers.AdvanceHeaderDrag(canvas, s, ref _dragging, ref _dragOffset, _dragStartMouse, _dragStartOffset);
+        MeitouPanelHelpers.AdvanceHeaderDrag(canvas, s, player.WindowPlaces, "hud-stats", ref _dragging, ref _dragOffset, _dragStartMouse,
+            _dragStartOffset);
         var (winR, headR, bodyR) = ResolveBounds(viewportW, viewportH, s, slideY, canvas.Input.Pointer);
         if (isOpen) canvas.Input.RegisterOverlayHitArea(winR);
 

@@ -806,6 +806,7 @@ public sealed partial class MyGuiScreenHost
         var was = _screens[d.Screen].Offset;
         MoveWindow(d, p);
         var moved = _screens[d.Screen].Offset - was;
+        if (moved != Vector2.Zero) _dragMoved = true;
         foreach (var (follower, leader) in _leaders)
         {
             if (leader != d.Screen) continue;

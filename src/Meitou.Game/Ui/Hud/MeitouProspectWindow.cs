@@ -60,7 +60,8 @@ internal sealed class MeitouProspectWindow
         if (!isOpen) canvas.Input.BlockedByWindow = true;
 
         float slideY = (1f - ease) * OpenSlidePx * s;
-        MeitouPanelHelpers.AdvanceHeaderDrag(canvas, s, ref _dragging, ref _dragOffset, _dragStartMouse, _dragStartOffset);
+        MeitouPanelHelpers.AdvanceHeaderDrag(canvas, s, player.WindowPlaces, "hud-prospect", ref _dragging, ref _dragOffset, _dragStartMouse,
+            _dragStartOffset);
         var (winR, headR, bodyR) = ResolveBounds(viewportW, viewportH, s, slideY, canvas.Input.Pointer);
         if (isOpen) canvas.Input.RegisterOverlayHitArea(winR);
 

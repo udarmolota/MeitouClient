@@ -26,6 +26,102 @@ sealed class InventoryLayout(PlayerInterface player)
     string? _pendingRow;
 
     /// <summary>
+    /// The place of a trade's windows in <see cref="PlayerInterface.WindowPlaces"/>.
+    /// </summary>
+    internal const string TradeKey = "trade";
+
+    /// <summary>
+    /// The place of a looting's windows.
+    /// </summary>
+    const string LootKey = "looting";
+
+    /// <summary>
+    /// The place of the windows of a building opened beside its user's inventory; the building's own window goes by this name in it.
+    /// </summary>
+    const string LinkedKey = "linked";
+
+    /// <summary>
+    /// The place the open window row goes by.
+    /// </summary>
+    string RowKey => player.FaithfulScreens.IsOpen("loot") ? LootKey : LinkedKey;
+
+    /// <summary>
+    /// What <paramref name="screen"/>'s place goes by as the windows are now; null for one that has none of its own (a pinned inventory, the limbs).
+    /// </summary>
+    string? PlaceKey(string screen)
+    {
+        if (!player.TradeWindows.ShownTrader.IsNone && (screen is "inventory" or "trader")) return TradeKey;
+        if (InWindowRow() && (screen is "inventory" or "loot" || screen == player.Production.LinkedScreen())) return RowKey;
+
+        return screen is "inventory" or "stats" || ProductionWindows.IsMachineScreen(screen) ? screen : null;
+    }
+
+    /// <summary>
+    /// The player dragged <paramref name="screen"/>: it opens there from now on.
+    /// </summary>
+    internal void RememberPlace(string screen)
+    {
+        if (PlaceKey(screen) is not { } key || !WindowRoots().TryGetValue(screen, out var r)) return;
+
+        string window = key == LinkedKey && ProductionWindows.IsMachineScreen(screen) ? LinkedKey : screen;
+        player.WindowPlaces.Remember(key, new(window, r.X / player.Width, r.Y / player.Height));
+    }
+
+    /// <summary>
+    /// Puts a window that opens alone where the player left it, fully on the screen; false when it was never dragged.
+    /// </summary>
+    internal bool PlaceRemembered(string screen)
+    {
+        if (PlaceKey(screen) != screen || player.WindowPlaces.Find(screen) is not { } place) return false;
+        if (!WindowRoots().TryGetValue(screen, out var r)) return false;
+
+        MoveWindow(screen, r, KeptOnScreen(r, place.X * player.Width, place.Y * player.Height));
+        return true;
+    }
+
+    /// <summary>
+    /// Lines the open windows of <paramref name="row"/> up edge to edge, the one the player dragged last where they left it and every one fully on
+    /// the screen; false when none of them was dragged, or that one is closed.
+    /// </summary>
+    internal bool PlaceRememberedRow(string key, IReadOnlyList<string> row)
+    {
+        if (player.WindowPlaces.Find(key) is not { } place) return false;
+
+        var roots = WindowRoots();
+        var open = row.Where(roots.ContainsKey).ToArray();
+        int anchor = Array.FindIndex(open, s => s == place.Window || place.Window == LinkedKey && ProductionWindows.IsMachineScreen(s));
+        if (anchor < 0) return false;
+
+        float total = open.Sum(s => roots[s].Width), before = open.Take(anchor).Sum(s => roots[s].Width);
+        float room = player.Width - total;
+        float x = Math.Clamp(place.X * player.Width - before, Math.Min(0, room), Math.Max(0, room));
+        foreach (string screen in open)
+        {
+            var r = roots[screen];
+            MoveWindow(screen, r, KeptOnScreen(r, x, place.Y * player.Height));
+            x += r.Width;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The top-left of window <paramref name="r"/> put at (<paramref name="x"/>, <paramref name="y"/>), moved in until all of it is on the screen.
+    /// </summary>
+    Vector2 KeptOnScreen(UiRect r, float x, float y) =>
+        new(Math.Clamp(x, 0, Math.Max(0, player.Width - r.Width)), Math.Clamp(y, 0, Math.Max(0, player.Height - r.Height)));
+
+    /// <summary>
+    /// Forgets where the player left the windows: each opens at its own place again.
+    /// </summary>
+    internal void ForgetPlaces()
+    {
+        player.WindowPlaces.Clear();
+        _inventoryPlaced = false;
+        if (player.FaithfulScreens.IsRegistered("stats")) player.FaithfulScreens.SetOffset("stats", Vector2.Zero);
+    }
+
+    /// <summary>
     /// A window's geometry at the inventory scale: a bag window sized to its bag, the trader's own.
     /// </summary>
     internal void BindInventoryGeometry(string id, UiBindings b)
@@ -111,6 +207,12 @@ sealed class InventoryLayout(PlayerInterface player)
     internal void PlaceCharacterWindow(bool newCharacter = false, string screen = "inventory")
     {
         if (QueueInventoryRow(screen)) return;
+        if (screen == "inventory" && player.InventoryWindows.PinnedInventories.Count == 0 && PlaceRemembered(screen))
+        {
+            _inventoryPlaced = true;
+            return;
+        }
+
         if (_inventoryPlaced && !newCharacter) return;
 
         var roots = WindowRoots();
@@ -212,13 +314,16 @@ sealed class InventoryLayout(PlayerInterface player)
     /// partner's right edge and top, nothing held on the screen): limbs, own bag, own inventory, the linked machine or container, looted bag, looted
     /// character. <paramref name="opening"/>, an order opening the pair: from the opening margin with its top at the margin, where the original's
     /// looter window opens once the order has closed every inventory window (<c>FUN_1407918a0</c>, <b>Verified</b>); otherwise from the inventory
-    /// where it is, at the margin at the least.
+    /// where it is, at the margin at the least. A row the player has dragged before lines up with the window dragged
+    /// (<see cref="PlaceRememberedRow"/>).
     /// </summary>
     internal void PlaceWindowRow(bool opening = false)
     {
         var roots = WindowRoots();
         string linked = player.Production.LinkedScreen() ?? "";
         var row = new[] { "limbs", "bag", "inventory", linked, "loot-bag", "loot" }.Where(roots.ContainsKey).ToArray();
+        if (PlaceRememberedRow(RowKey, row)) return;
+
         float margin = InventoryPlacement.Margin(player.Width, player.Height);
         float before = row.TakeWhile(s => s != "inventory").Sum(s => roots[s].Width);
         var own = roots.GetValueOrDefault("inventory", new(margin, margin, 0, 0));
@@ -274,6 +379,7 @@ sealed class InventoryLayout(PlayerInterface player)
     internal void PlaceMachineWindow(string id)
     {
         var roots = WindowRoots();
+        if (PlaceRemembered(id)) return;
         if (!roots.TryGetValue(id, out var window) || player.OwnWindowAnchor() is not { } anchor) return;
 
         MoveToAnchor(id, window, anchor);
@@ -324,10 +430,11 @@ sealed class InventoryLayout(PlayerInterface player)
 
         // A bag placed on the left must stay at the opening margin and right of an open machine or container window on the anchor's left (the
         // original opens the bag, then the character, from there); a linked window on the right only has to stay on the screen.
+        // An inventory the player has placed may use the margin too.
         float floor = 0;
         if (left)
         {
-            floor = InventoryPlacement.Margin(player.Width, player.Height);
+            if (player.WindowPlaces.Find(anchor) is null) floor = InventoryPlacement.Margin(player.Width, player.Height);
             foreach (string machine in ProductionWindows.MachineScreens)
             {
                 if (roots.TryGetValue(machine, out var r) && machine != id && r.X < own.X) floor = Math.Max(floor, r.X + r.Width);

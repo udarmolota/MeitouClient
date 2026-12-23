@@ -295,6 +295,7 @@ sealed partial class PlayerInterface
         FaithfulScreens.Follow("bag", "inventory");   // the bag window is married to the inventory, opened and closed by OPEN BAG only
         FaithfulScreens.Follow("loot-bag", "loot");
         FaithfulScreens.Activated += ScreenRouter.FaithfulAction;
+        FaithfulScreens.WindowDragged += InventoryLayout.RememberPlace;
         _uiHost.Diagnostic += d => Console.Error.WriteLine($"ui        {d.Extension} {d.Operation}: {d.Error.Message}");
         _uiHost.Measurer = MeasureCaption;
         _uiRegistration = _uiHost.Register(new PlayerUiExtension(ExecuteUiAction));
@@ -1742,12 +1743,18 @@ sealed partial class PlayerInterface
     }
 
     /// <summary>
+    /// Where the player left the windows, for the next time they open.
+    /// </summary>
+    internal WindowPlaces WindowPlaces { get; } = new();
+
+    /// <summary>
     /// Opens the closed window of the inventory or stats button.
     /// </summary>
     void OpenWindow(string action)
     {
         FaithfulScreens.Open(action);
         if (action == "inventory") InventoryLayout.PlaceCharacterWindow();
+        else InventoryLayout.PlaceRemembered(action);
     }
 
     /// <summary>

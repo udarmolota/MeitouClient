@@ -494,6 +494,12 @@ sealed class UserConfig
     public Ui.Hud.HudLayoutConfig? HudLayout { get; set; }
 
     /// <summary>
+    /// Where the player dragged the windows, by what was open (<see cref="Ui.WindowPlaces"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public Dictionary<string, Ui.WindowPlace>? WindowPlaces { get; set; }
+
+    /// <summary>
     /// Whether the one-time Shift+F12 notice explaining where to find the level editor has been shown.
     /// </summary>
     [BenchmarkNeutral]

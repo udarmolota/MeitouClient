@@ -92,6 +92,16 @@ public sealed partial class MyGuiScreenHost(MyGuiResources resources)
     public event Action<MyGuiEvent>? Activated;
 
     /// <summary>
+    /// The player let go of a window after dragging it: its screen (the leader's of a married pair).
+    /// </summary>
+    public event Action<string>? WindowDragged;
+
+    /// <summary>
+    /// Whether the drag in progress has moved its window.
+    /// </summary>
+    bool _dragMoved;
+
+    /// <summary>
     /// Modal screens whose empty surroundings let a click through to the screens under them (the title's windows: another title button replaces
     /// them).
     /// </summary>
@@ -739,11 +749,14 @@ public sealed partial class MyGuiScreenHost(MyGuiResources resources)
     /// </summary>
     public void PointerUp()
     {
+        string? dragged = _dragMoved ? _drag?.Screen : null;
+        _dragMoved = false;
         _drag = null;
         _selecting = false;
         _selectingBounds = null;
         _pressedButton = null;
         ReleaseWidget();
+        if (dragged is not null) WindowDragged?.Invoke(dragged);
     }
 
     /// <summary>

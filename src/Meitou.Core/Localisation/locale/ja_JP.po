@@ -8052,6 +8052,12 @@ msgstr "アイテム価格の枠線"
 msgid "Colors item borders by the price of one piece: green from c.500, blue from c.2,000, gold from c.8,000. Items with a quality border keep it."
 msgstr "アイテム1個の価格に応じて枠線に色を付けます：c.500以上は緑、c.2,000以上は青、c.8,000以上は金。品質の枠線があるアイテムはそのままです。"
 
+msgid "Reset window positions"
+msgstr "ウィンドウ位置をリセット"
+
+msgid "Inventory, trade, looting and building windows open where you last dragged them. This puts them back in their usual places."
+msgstr "インベントリ、取引、略奪、建物のウィンドウは、最後にドラッグした場所に開きます。これを押すと通常の位置に戻ります。"
+
 msgid "Skill colors"
 msgstr "スキルの色分け"
 
