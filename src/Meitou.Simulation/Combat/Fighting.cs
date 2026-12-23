@@ -62,6 +62,7 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
     {
         var table = world.Characters;
         int count = table.HighWater;
+        world.BossLeash.Recall(world, combat);
         combat.IndexAttackers(world);   // for FightersAt: this schedule runs before combat's
 
         // Each attacker writes only its own slot and reads its target's place and the combat state of the last tick, so the slots run in parallel in
@@ -140,7 +141,7 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
         // Its swings are measured to where a target that is not fighting will be (CombatSystem.StartAttack's aim, AimLeadSeconds ahead), so standing
         // and the run past are too: stood within reach of the target itself, a runner's aim point would be out of reach and the chaser would stand
         // there idle while the runner got away.
-        var aim = tc is { InCombat: false } ? next[t].Position + tv * CombatTuning.AimLeadSeconds : next[t].Position;
+        var aim = CombatTuning.Aim(next[t].Position, tv, tc is not { InCombat: false });
         var da = aim - n.Position;
         float aimGap = MathF.Sqrt(da.X * da.X + da.Z * da.Z) - CombatTuning.Footprint(cold) - CombatTuning.Footprint(tc);
 
@@ -164,7 +165,7 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
             && !CombatSystem.PathChasing(cold, t); // one behind bars or a wall is walked round to (#439)
         if (st.Down || st.AttackTech >= 0 || st.ReactTech >= 0 || world.Tick < st.StunUntil || shooting || inReach || holding)
         {
-            // In reach, mid-swing or staggered (the hit reaction carries it), or holding position: stand and fight.
+            // In reach, mid-swing, defending, or staggered (the hit reaction carries it), or holding position: stand and fight.
             if ((n.Flags & PathFlags) != 0) DropPath(ref n, cold);
 
             return;
@@ -342,10 +343,11 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
         steer.Active = false;
         steer.Face = LookAt(world, in st, t, steer.Face);
 
-        // A swing has no steering: the movement is animation driven (the attack start and every swing tick set the movement's lock, FUN_14065e240;
-        // CharMovement update FUN_14065ffa0 then moves it by the clip's root motion only), so it stands in its place (MovementSystem turns it,
-        // CombatSystem.SwingAim).
-        if (st.Ranged || holding || st.Down || st.AttackTech >= 0) return false;
+        // A swing or dodge has no steering: the movement is animation driven (the attack start and every swing tick set the movement's lock,
+        // FUN_14065e240; any active relocating layer, including dodges, sets it too, FUN_1405b5c30; and CombatClassAI::blockState FUN_14060a190
+        // returns before combatMovementOffensive FUN_1402ae900 while dodging; CharMovement update FUN_14065ffa0 then moves it by the clip's root
+        // motion only), so it stands in its place (MovementSystem turns it, CombatSystem.SwingAim / DefenceAim).
+        if (st.Ranged || holding || st.Down || st.AttackTech >= 0 || combat.IsDodge(st.ReactTech)) return false;
 
         int band = BandTarget(world, in st, t);
         if (OnPathChase(world, i, cold, steer, t, band)) return false;
@@ -406,7 +408,7 @@ public sealed class PursuitSystem(CombatSystem combat) : ITickSystem
     }
 
     /// <summary>
-    /// The steering band of the fighter's state round <paramref name="t"/>: swinging (AttackState), defending (CombatClassAI slot 12), engaged
+    /// The steering band of the fighter's state round <paramref name="t"/>: plain block (CombatClassAI slot 12; dodges do not steer), engaged
     /// (attack start, state 5), else waiting (state 6).
     /// </summary>
     void SetBand(World world, CharacterCold cold, SteerState steer, in CombatSlot st, int t, int band)
@@ -648,6 +650,12 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
     #region Alerts
 
     /// <summary>
+    /// Slots that currently hold a non-negative <see cref="_alertSlot"/> entry, so <see cref="SlowWorld"/> clears ended alerts without sweeping
+    /// every slot.
+    /// </summary>
+    readonly List<int> _activeAlerts = [];
+
+    /// <summary>
     /// The answer to being attacked (<c>AI::underMeleeAttack</c>, <see cref="Alert"/>): each attack that alerts its target this pass, then the
     /// protectors those alerts ask to think (<see cref="AskProtectors"/>).
     /// </summary>
@@ -656,8 +664,25 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
         var table = world.Characters;
         if (_alertSlot.Length < table.HighWater) GrowAlertArrays(table.HighWater);
 
+        // Clear tracked alert state for slots no longer attacking.
+        var nextTask = table.NextTaskColumn;
+        int write = 0;
+        for (int k = 0; k < _activeAlerts.Count; k++)
+        {
+            int a = _activeAlerts[k];
+            if (a < nextTask.Length && nextTask[a] == (byte)CharacterTask.Attack && TargetOf(table, a) is not null)
+            {
+                _activeAlerts[write++] = a;
+                continue;
+            }
+
+            _alertSlot[a] = -1;
+        }
+
+        if (write < _activeAlerts.Count) _activeAlerts.RemoveRange(write, _activeAlerts.Count - write);
+
         _fresh.Clear();
-        for (int a = 0; a < table.HighWater; a++)
+        foreach (int a in table.TaskSlots(CharacterTask.Attack))
         {
             if (TargetOf(table, a) is not { } t)
             {
@@ -665,11 +690,19 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
                 continue;
             }
 
+            if (world.Players.Sparring.Opponent(a) == t) continue;
+
+            bool wasTracked = _alertSlot[a] >= 0;
             Track(world, a, t);
+            if (!wasTracked && _alertSlot[a] >= 0) _activeAlerts.Add(a);
             if (_alerted[a]) continue;
 
             var st = combat.StateOf(new CharacterId(a, table.Next[a].Generation));
-            if (!AlertsNow(world, a, t, st)) continue;
+            bool alerts = AlertsNow(world, a, t, st);
+            // A melee target setter calls AI::underMeleeAttack once on target change (FUN_140665580 / FUN_140665650): a failed building/floor/LOS
+            // test does not retry on later ticks. Shooters wait until a shot is fired.
+            if (!st.Ranged) _alerted[a] = true;
+            if (!alerts) continue;
 
             _alerted[a] = true;
             _fresh.Add(a);
@@ -773,8 +806,9 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
 
     /// <summary>
     /// The target's side of an alert (<c>AI::underMeleeAttack</c> for a melee attacker, the shot handler <c>FUN_140999d50</c> for a shooter): it
-    /// senses the attacker (seen), stops sneaking, its squad tags the attacker TEMP_ENEMY, and with its fight off it replans and its conversation breaks
-    /// off. Only a melee attacker makes one staying low stand and rolls the knock-down of one getting up.
+    /// senses the attacker (seen), stops sneaking (<c>Character::setStealthMode</c>, which leaves <see cref="Bodies.MedicalState.StayingLow"/>
+    /// alone), its squad tags the attacker TEMP_ENEMY, and with its fight off it replans and its conversation breaks off. Only a melee attacker rolls
+    /// the knock-down of one getting up.
     /// </summary>
     void Alert(World world, int a, int t, bool melee)
     {
@@ -786,6 +820,7 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
         world.SystemOf<Dialogue.DialogueSystem>()?.TagEnemy(world, t, a);
         if (world.Characters.Cold(t) is not { } tc) return;
 
+        world.BossLeash.UnderAttack(tc, world.Characters.Next[t].Position, world.Characters.Next[a].Position);
         tc.Orders &= ~CharacterOrders.Sneak;
         bool gettingUp = CharacterFacts.GettingUp(tc, world.Tick);
         if (melee)
@@ -793,9 +828,6 @@ public sealed class RetaliationSystem(CombatSystem combat) : ITickSystem
             // The attacker goes on the target's engaged list (FUN_140666e20), where its row 13 and its fight's target choice find it. The shot
             // handler pushes the shooter too and takes it off when it aims elsewhere (FUN_1404371f0), which the fighters whose target it is stand for.
             combat.PushAlerted(world, t, a);
-
-            // Under melee attack (Character +0x2b0) one staying low stands.
-            if (tc.Medical is { } medical) medical.StayingLow = false;
             combat.UnderAttackGettingUp(world, t, tc, (ulong)(uint)a);
         }
 

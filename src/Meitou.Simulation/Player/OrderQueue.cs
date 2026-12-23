@@ -24,6 +24,12 @@ public abstract record OrderCommand : SimCommand
     /// (<see cref="OrderEntry.AtBuilding"/>); false for the other ways of giving it.
     /// </summary>
     public bool Clicked { get; init; }
+
+    /// <summary>
+    /// Optional client routes for the server to validate. Only the hub's command message carries them.
+    /// </summary>
+    [Replication.WireIgnore]
+    internal IReadOnlyDictionary<CharacterId, byte[]>? Routes { get; init; }
 }
 
 /// <summary>
@@ -262,6 +268,11 @@ public sealed class OrderEntry(TaskType row, IOrderOwner owner)
     public bool IsMove => Row == TaskType.MoveCusOrdered;
 
     /// <summary>
+    /// The group at the end of the walk, before task cleanup. Only an Attack Move continuing into a fight uses it.
+    /// </summary>
+    internal int ArrivalGroup { get; set; } = -1;
+
+    /// <summary>
     /// The <see cref="TaskPoint"/> of a building's order given by <paramref name="order"/>: on a right click (<see cref="OrderCommand.Clicked"/>)
     /// the building's position with the terrain's height there (<c>FUN_1407fc6e0</c> passes the clicked object's position, vfunc <c>0x40</c>, at
     /// the height <c>FUN_1409b32f0</c> gives), else zero.
@@ -380,6 +391,10 @@ public static class PlayerOrders
         {
             Settle(world, slot);
         }
+
+        if (order.MoveRoute is null && world.SystemOf<MovementSystem>() is { } movement
+            && movement.TakeIncomingRoute(world.Characters.IdOf(slot)) is { } incoming)
+            order.MoveRoute = incoming;
 
         q.Add(order);
         SetCentre(world, cold, order);
@@ -511,6 +526,7 @@ public static class PlayerOrders
     public static OrderCheck CanRun(World world, int slot, OrderEntry order)
     {
         if (Factions.ClanShield.Refusal(world, slot, order) is { } shielded) return shielded;
+        if (world.Players.BossClaims.Refusal(world, slot, order) is { } claimed) return claimed;
         if (Factions.Leadership.Refusal(world, slot, order) is { } unled) return unled;
 
         var cold = world.Characters.Cold(slot)!;
@@ -546,13 +562,25 @@ public static class PlayerOrders
     public static bool Runs(World world, int slot, OrderEntry order)
     {
         if (!order.Started) return false;
-        var table = world.Characters;
-        var cold = table.Cold(slot)!;
-        var task = (CharacterTask)table.Next[slot].Task;
+        var cold = world.Characters.Cold(slot)!;
+        var task = (CharacterTask)world.Characters.Next[slot].Task;
         bool between = order.Owner is IOrderSteps steps && steps.Between(world, slot, order);
-        if (cold.Running is not { Source: TaskSource.Order } run || !run.Runs(task) || order.IsMove && !cold.OrderMove) return between;
+        if (!ActsOut(world, slot, order)) return between;
 
         return world.Tasks.Of(cold, task) is not { } handler || !handler.Done(world, slot, task) || between;
+    }
+
+    /// <summary>
+    /// Whether the character's task is the started order's act-out: its provenance is an order's that runs the task (a move also needs
+    /// <see cref="CharacterCold.OrderMove"/>), whether or not the row's handler calls it done. The one way to ask that; never test
+    /// <see cref="CharacterCold.Running"/> against the task by hand. A pure read.
+    /// </summary>
+    internal static bool ActsOut(World world, int slot, OrderEntry order)
+    {
+        var cold = world.Characters.Cold(slot)!;
+        var task = (CharacterTask)world.Characters.Next[slot].Task;
+
+        return order.Started && cold.Running is { Source: TaskSource.Order } run && run.Runs(task) && !(order.IsMove && !cold.OrderMove);
     }
 
     /// <summary>
@@ -623,6 +651,12 @@ public static class PlayerOrders
             front.Started = true;
             Plan(world, slot, front);
             front.Owner.Start(world, slot, front);
+            if (front.MoveRoute is { } route)
+            {
+                if ((world.Characters.Next[slot].Flags & (ushort)MoveFlags.NeedPath) != 0)
+                    world.Characters.Cold(slot)!.MoveRoute = route;
+                front.MoveRoute = null;
+            }
             if (q.Front != front || Runs(world, slot, front)) return check;
             q.PopFront();
         }
@@ -650,6 +684,8 @@ public static class PlayerOrders
         next.Planned = null;
         n.Goal = new Vector2(next.Point.X, next.Point.Z);
         (cold.GoalHeight, cold.GoalHeightAt) = (next.Point.Y, n.Goal);   // its clicked height picks the floor (the first move also snaps its point to the floor, MovementSystem.GoToFloor)
+        cold.MoveRoute = next.MoveRoute;
+        next.MoveRoute = null;
         n.Flags |= (ushort)MoveFlags.NeedPath;
         return true;
     }
@@ -770,6 +806,7 @@ public static class PlayerOrders
         // A move done short of its point leaves alone, the moves queued after it staying (Leave drops them with an ended walk); then its task ends.
         if (step.EndsTask && step.Front.IsMove && !WalksOn(step.Front))
         {
+            step.Front.ArrivalGroup = world.Characters.Cold(slot)!.SpeedGroup;
             q.PopFront();
             TaskStart.End(world, slot, TaskEnd.Done);
             return;

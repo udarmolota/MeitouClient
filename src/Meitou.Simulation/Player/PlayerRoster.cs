@@ -33,6 +33,11 @@ public sealed class PlayerRoster
     const int ScanLimit = 8;
 
     /// <summary>
+    /// Verified alternate logins for saved faction members.
+    /// </summary>
+    internal MemberLogins Logins { get; } = new();
+
+    /// <summary>
     /// The player ids bound to a faction (<see cref="Bind"/>), in the order bound.
     /// </summary>
     readonly List<(string PlayerId, PlayerFaction Faction)> _bindings = [];
@@ -41,6 +46,22 @@ public sealed class PlayerRoster
     /// The <see cref="PlayerState"/> of each seat, by <see cref="PlayerSeat.Id"/> (<see cref="ViewOf"/>); the first is <see cref="World.Player"/>.
     /// </summary>
     readonly List<PlayerState> _views;
+
+    /// <summary>
+    /// Non-null held items across seats stamped serially before <see cref="World"/>'s parallel phases so <see cref="WeightOf"/> avoids scanning
+    /// every seat for every stepped character.
+    /// </summary>
+    readonly List<HeldItem> _actHeld = [];
+
+    /// <summary>
+    /// Inspected character ids across seats stamped serially before <see cref="World"/>'s parallel phases so <see cref="Inspects"/> is O(1).
+    /// </summary>
+    readonly HashSet<CharacterId> _actInspected = [];
+
+    /// <summary>
+    /// True while <see cref="_actHeld"/> and <see cref="_actInspected"/> hold a live parallel-phase snapshot.
+    /// </summary>
+    bool _actViewActive;
 
     /// <summary>
     /// The roster of <paramref name="first"/>'s seat and faction.
@@ -114,6 +135,53 @@ public sealed class PlayerRoster
     }
 
     /// <summary>
+    /// How many remote player seats (1 and up; seat 0 belongs to the server and never counts) play <paramref name="faction"/>.
+    /// </summary>
+    public int HumanSeatsOf(PlayerFaction faction)
+    {
+        int seats = 0;
+        foreach (var seat in _seats)
+        {
+            if (seat.Id > 0 && seat.Faction == faction) seats++;
+        }
+
+        return seats;
+    }
+
+    /// <summary>
+    /// How many distinct human players belong to <paramref name="faction"/>: remote seats (1 and up) plus offline bound player ids
+    /// (<see cref="Bindings"/>), so a server restart never shrinks a faction's character cap while members have not reconnected yet.
+    /// </summary>
+    public int HumanMembersOf(PlayerFaction faction)
+    {
+        int count = 0;
+        foreach (var seat in _seats)
+        {
+            if (seat.Id > 0 && seat.Faction == faction) count++;
+        }
+
+        foreach (var (playerId, bound) in _bindings)
+        {
+            if (bound == faction && !IsSeatedOn(playerId, faction)) count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="playerId"/> holds a remote seat (1 and up) on <paramref name="faction"/>.
+    /// </summary>
+    bool IsSeatedOn(string playerId, PlayerFaction faction)
+    {
+        foreach (var seat in _seats)
+        {
+            if (seat.Id > 0 && seat.Faction == faction && seat.PlayerId == playerId) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Whether any remote seat (1 and up) is not <see cref="PlayerSeat.Away"/>: a player is connected to the server.
     /// </summary>
     public bool AnyPresent() => _seats.Any(seat => seat.Id > 0 && !seat.Away);
@@ -145,20 +213,26 @@ public sealed class PlayerRoster
 
     /// <summary>
     /// The characters <paramref name="command"/> orders: the ones it names (<paramref name="named"/>), else its seat's selection (a copy, so the
-    /// order may change the selection). Seat 0 (the host's and the world's own commands) orders anybody but another human faction's characters (a
-    /// single player's game: anybody); another seat only its faction's characters (<see cref="PlayerSeat.MayOrder"/>). None for a seat not at the
-    /// world.
+    /// order may change the selection), a carried one's carrier in its place for the interface's orders (<see cref="OrderGiver.ToCarriers"/>). Seat 0
+    /// (the host's and the world's own commands) orders anybody but another human faction's characters (a single player's game: anybody); another
+    /// seat only its faction's characters (<see cref="PlayerSeat.MayOrder"/>). None for a seat not at the world.
     /// </summary>
     internal IReadOnlyList<CharacterId> Ordered(CharacterTable table, SimCommand command, IReadOnlyList<CharacterId> named)
     {
         if (SeatOf(command) is not { } seat) return [];
 
         var who = named.Count > 0 ? named : seat.Selection.ToArray();
-        if (seat.Id != 0) return [.. who.Where(id => seat.MayOrder(table, id))];
-        if (_factions.Count == 1) return who;
+        if (OrderGiver.Ordered(command) is not null) who = OrderGiver.ToCarriers(table, who, id => Orders(table, seat, id));
+        if (seat.Id == 0 && _factions.Count == 1) return who;
 
-        return [.. who.Where(id => !OfOtherHuman(table, seat, id))];
+        return [.. who.Where(id => Orders(table, seat, id))];
     }
+
+    /// <summary>
+    /// Whether <paramref name="seat"/> may order the character in <paramref name="id"/>'s slot: seat 0 anybody but another human faction's
+    /// characters, another seat its own (<see cref="PlayerSeat.MayOrder"/>).
+    /// </summary>
+    bool Orders(CharacterTable table, PlayerSeat seat, CharacterId id) => seat.Id != 0 ? seat.MayOrder(table, id) : !OfOtherHuman(table, seat, id);
 
     /// <summary>
     /// Whether the character in <paramref name="id"/>'s slot is of a human faction other than <paramref name="seat"/>'s: seat 0, the host and the
@@ -285,6 +359,92 @@ public sealed class PlayerRoster
     internal bool SideOwns(CharacterCold c, int owner) => OfCharacter(c) is { } side ? side.Index == owner : IsPlayed(owner);
 
     /// <summary>
+    /// Bound faction relations table (set by <see cref="Population.PopulationSystem"/>), used for four-tier access checks
+    /// (<see cref="Data.Gameplay.AccessTier"/>).
+    /// </summary>
+    internal Data.Gameplay.FactionRelations? Relations { get; set; }
+
+    /// <summary>
+    /// Whether <paramref name="c"/> may use the production building or storage <paramref name="site"/> (work it, haul to and from it, move items in
+    /// and out): checks inn rental exclusivity, ownership, or <see cref="BuildSite.UseAccess"/> against the actor's faction.
+    /// </summary>
+    internal bool MayUse(CharacterCold c, Construction.BuildSite site)
+    {
+        int actor = OfCharacter(c)?.Index ?? c.Faction;
+        var reach = new StoreReach(HaulReach.Public, actor, Relations);
+        return MayPick(c, site, reach);
+    }
+
+    /// <summary>
+    /// Whether faction <paramref name="actorFaction"/> may use <paramref name="site"/> under <see cref="BuildSite.UseAccess"/> (and inn rentals).
+    /// </summary>
+    internal bool MayUseSite(int actorFaction, Construction.BuildSite site)
+    {
+        if (InnRentals.TenantOfSite(site.Id) is >= 0 and var tenant) return actorFaction == tenant;
+        if (actorFaction == site.Owner) return true;
+        if (site.UseAccess == Data.Gameplay.AccessTier.Private) return false;
+        if (site.UseAccess == Data.Gameplay.AccessTier.Public) return true;
+
+        return Relations is { } rel && rel.AllowsAccess(site.UseAccess, actorFaction, site.Owner);
+    }
+
+    /// <summary>
+    /// Whether faction <paramref name="actorFaction"/> may trade at shop counter <paramref name="site"/> under <see cref="BuildSite.TradeAccess"/>.
+    /// </summary>
+    internal bool MayTradeSite(int actorFaction, Construction.BuildSite site)
+    {
+        if (actorFaction == site.Owner) return true;
+        if (site.TradeAccess == Data.Gameplay.AccessTier.Private) return false;
+        if (site.TradeAccess == Data.Gameplay.AccessTier.Public) return true;
+
+        return Relations is { } rel && rel.AllowsAccess(site.TradeAccess, actorFaction, site.Owner);
+    }
+
+    /// <summary>
+    /// Whether faction <paramref name="actorFaction"/> may enter <paramref name="site"/> under <see cref="BuildSite.EntryAccess"/>.
+    /// </summary>
+    internal bool MayEnterSite(int actorFaction, Construction.BuildSite site)
+    {
+        if (actorFaction == site.Owner) return true;
+        if (site.EntryAccess == Data.Gameplay.AccessTier.Private) return false;
+        if (site.EntryAccess == Data.Gameplay.AccessTier.Public) return true;
+
+        return Relations is { } rel && rel.AllowsAccess(site.EntryAccess, actorFaction, site.Owner);
+    }
+
+    /// <summary>
+    /// Whether faction <paramref name="actorFaction"/> may repair a building, door or gate owned by <paramref name="ownerFaction"/>: its own, or
+    /// another played human faction's that is a permanent treaty ally or coalition mate (<see cref="Data.Gameplay.FactionRelations.IsTacticalAlly"/>).
+    /// </summary>
+    internal bool MayRepair(int actorFaction, int ownerFaction) =>
+        ownerFaction == actorFaction
+        || IsPlayed(ownerFaction) && Relations is { } rel && rel.IsTacticalAlly(actorFaction, ownerFaction);
+
+    /// <summary>
+    /// Whether <paramref name="c"/> may take the production building or storage <paramref name="site"/> under <paramref name="reach"/>: when leased
+    /// as an inn rental, only the tenant faction; else one its side owns (<see cref="SideOwns"/>), or one whose <see cref="BuildSite.UseAccess"/>
+    /// and the reach both permit (<see cref="StoreReach.TakesPublic"/>). An automatic storage pick passes <see cref="StoreReachOf"/>.
+    /// </summary>
+    internal bool MayPick(CharacterCold c, Construction.BuildSite site, StoreReach reach) =>
+        InnRentals.TenantOfSite(site.Id) is >= 0 and var tenant
+            ? OfCharacter(c)?.Index == tenant
+            : reach.TakesPublic(site) || SideOwns(c, site.Owner);
+
+    /// <summary>
+    /// The reach of <paramref name="c"/>'s automatic storage picks: <paramref name="overrideReach"/> when set (a per-job override), else its human
+    /// faction's <see cref="PlayerFaction.HaulReach"/>, or <see cref="StoreReach.Any"/> for a character of none or in a world of one human faction
+    /// (nobody else's storage to tell apart). Asked once per search.
+    /// </summary>
+    internal StoreReach StoreReachOf(World world, CharacterCold c, HaulReach? overrideReach = null)
+    {
+        if (_factions.Count < 2 || OfCharacter(c) is not { } own) return StoreReach.Any;
+
+        var effective = overrideReach ?? own.HaulReach;
+        var relations = Relations ?? world.SystemOf<Population.PopulationSystem>()?.Data.Relations;
+        return new StoreReach(effective, own.Index, relations);
+    }
+
+    /// <summary>
     /// The faction index of the seat that gave <paramref name="command"/>, or <see cref="int.MinValue"/> (matching no owner) for a seat not at the
     /// world.
     /// </summary>
@@ -388,15 +548,48 @@ public sealed class PlayerRoster
     }
 
     /// <summary>
+    /// Stamps active held items and inspected character ids across all seats once before parallel think/move/act phases.
+    /// </summary>
+    internal void StampActView()
+    {
+        _actHeld.Clear();
+        _actInspected.Clear();
+        for (int i = 0; i < _seats.Count; i++)
+        {
+            var seat = _seats[i];
+            if (seat.Held is { } held) _actHeld.Add(held);
+            if (!seat.Inspected.IsNone) _actInspected.Add(seat.Inspected);
+        }
+
+        _actViewActive = true;
+    }
+
+    /// <summary>
+    /// Releases the parallel-phase snapshot stamped by <see cref="StampActView"/>.
+    /// </summary>
+    internal void ClearActView()
+    {
+        _actViewActive = false;
+        _actHeld.Clear();
+        _actInspected.Clear();
+    }
+
+    /// <summary>
     /// The weight of <paramref name="inventory"/>'s content (<see cref="Inventory.ContentWeight(bool)"/>) with the item on any seat's mouse that was
     /// lifted from it (<see cref="Inventory.ContentWeight(HeldItem?, bool)"/>: the original keeps counting a held item in the section it came from).
     /// </summary>
     internal float WeightOf(Inventory inventory, bool skipDeath)
     {
         float weight = inventory.ContentWeight(skipDeath);
-        foreach (var seat in _seats)
+        if (_actViewActive)
         {
-            weight += inventory.HeldWeight(seat.Held, skipDeath);
+            for (int i = 0; i < _actHeld.Count; i++) weight += inventory.HeldWeight(_actHeld[i], skipDeath);
+            return weight;
+        }
+
+        for (int i = 0; i < _seats.Count; i++)
+        {
+            if (_seats[i].Held is { } held) weight += inventory.HeldWeight(held, skipDeath);
         }
         return weight;
     }
@@ -406,9 +599,11 @@ public sealed class PlayerRoster
     /// </summary>
     internal bool Inspects(CharacterId id)
     {
-        foreach (var seat in _seats)
+        if (_actViewActive) return _actInspected.Count > 0 && _actInspected.Contains(id);
+
+        for (int i = 0; i < _seats.Count; i++)
         {
-            if (seat.Inspected == id) return true;
+            if (_seats[i].Inspected == id) return true;
         }
         return false;
     }
@@ -418,7 +613,14 @@ public sealed class PlayerRoster
     /// </summary>
     internal PlayerFaction AddFaction(int faction)
     {
-        var added = new PlayerFaction { Index = faction, Roster = this, Ordinal = _factions.Count };
+        var added = new PlayerFaction
+        {
+            Index = faction,
+            Roster = this,
+            Ordinal = _factions.Count,
+            BanditsLoot = _factions[0].BanditsLoot,
+        };
+
         _factions.Add(added);
         Reindex();
         return added;
@@ -498,6 +700,11 @@ public sealed class PlayerRoster
     public Construction.HouseLeases Leases { get; } = new();
 
     /// <summary>
+    /// Per-bed, per-chest and bed+chest combo rentals between human factions (docs/simulation.md "Inn rentals"); saved with the house market.
+    /// </summary>
+    public Construction.InnRentals InnRentals { get; } = new();
+
+    /// <summary>
     /// Whether <paramref name="building"/>, a house or a building of an outpost, may not change hands now: a reclaim's notice holds it
     /// (<see cref="Construction.HouseReclaims"/>) or it is rented out (<see cref="Construction.HouseLeases"/>). It may then be neither given,
     /// traded, sold nor rented out.
@@ -524,6 +731,32 @@ public sealed class PlayerRoster
     /// "War and peace"): runtime only, not saved.
     /// </summary>
     public Factions.PeaceOffers Peace { get; } = new();
+
+    /// <summary>
+    /// The pending offers by characters of one human faction to pick up characters of another (docs/simulation.md "Carrying, rescue and looting"):
+    /// runtime only, not saved.
+    /// </summary>
+    public Carrying.CarryOffers CarryOffers { get; } = new();
+
+    /// <summary>
+    /// Cross-clan sparring for this session.
+    /// </summary>
+    internal Combat.Sparring Sparring { get; } = new();
+
+    /// <summary>
+    /// Temporary multi-faction coalitions, pending invitations, and live tactical pings.
+    /// </summary>
+    public Factions.CoalitionRegistry Coalitions { get; } = new();
+
+    /// <summary>
+    /// First-class N-to-N wars, pending war proposals, peace offers, and mid-war reinforcement requests.
+    /// </summary>
+    public Factions.WarRegistry Wars { get; } = new();
+
+    /// <summary>
+    /// Anti-ninja boss loot claim tracker (>50% damage received threshold on unique bosses).
+    /// </summary>
+    public Population.BossLootClaims BossClaims { get; } = new();
 
     /// <summary>
     /// Seats <paramref name="seat"/> on <paramref name="faction"/>, which it did not play (a clan it founded, or the one it accepted): its
@@ -606,7 +839,7 @@ public sealed class PlayerRoster
 
         foreach (var faction in _factions)
         {
-            faction.Roles.PruneSquads(id => squads.Find(id) is not null);
+            faction.Roles.PruneSquads(squads);
         }
     }
 
@@ -659,6 +892,8 @@ public sealed class PlayerRoster
         }
 
         HashRoles(ref h);
+        Coalitions.Hash(ref h);
+        Wars.Hash(ref h);
     }
 
     /// <summary>

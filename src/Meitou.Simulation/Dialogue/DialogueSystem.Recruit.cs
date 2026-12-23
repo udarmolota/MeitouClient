@@ -19,7 +19,8 @@ public sealed partial class DialogueSystem
     /// speaker leaves its squad and joins the player's active squad (<see cref="ActiveSquad"/>) as a player character; when that squad already holds
     /// CONSTANTS <c>max squad size</c> members, a new squad of the "blank squad" template takes it. At the faction's head cap (<c>max faction
     /// size</c>) the conversation ends with "It looks like your squad is a little full." and the line's remaining effects are skipped (false). DA 3
-    /// then opens the character editor on the recruit (engine: the conversation ends for it).
+    /// then opens the character editor on the recruit (engine: the conversation ends for it). In multiplayer the recruit joins through the talker's
+    /// player (<see cref="RecruiterSeat"/>) and into a squad they control (<see cref="RecruitSquad"/>).
     /// </summary>
     bool Recruit(World world, Conversation c, CharacterId me, bool withEditor)
     {
@@ -36,9 +37,8 @@ public sealed partial class DialogueSystem
             c.Ended = true;
             return false;
         }
-        int seatId = SeatOf(world, c, c.Player);
-        var seat = world.Players.Seat(seatId) is { } s && s.Faction == faction ? s : world.Players.SeatOrFirst(faction);
-        if (!JoinPlayer(world, _data, slot, seat)) return true;
+        var seat = RecruiterSeat(world, IsOpen(c) ? c.Seat : -1, faction, tc);
+        if (!JoinPlayer(world, _data, slot, seat, tc)) return true;
         if (withEditor)
         {
             c.Ended = true;
@@ -46,6 +46,22 @@ public sealed partial class DialogueSystem
                 _requests[seat.Id] = new DialogueRequest(++_requestId, DialogueRequestKind.RecruitEditor, me, me);
         }
         return true;
+    }
+
+    /// <summary>
+    /// The seat whose player recruits through <paramref name="talker"/>: the one whose window the conversation is in (<paramref name="windowSeat"/>,
+    /// -1 for none), else the first played seat of <paramref name="faction"/> that may control the talker's squad, else the faction's first seat.
+    /// </summary>
+    static PlayerSeat RecruiterSeat(World world, int windowSeat, PlayerFaction faction, CharacterCold talker)
+    {
+        if (world.Players.Seat(windowSeat) is { } open && open.Faction == faction) return open;
+
+        foreach (var seat in world.Players.Seats)
+        {
+            if (seat.Faction == faction && ClanMembership.IsPlayed(world, seat) && seat.MayControl(talker.SquadId)) return seat;
+        }
+
+        return world.Players.SeatOrFirst(faction);
     }
 
     /// <summary>
@@ -83,8 +99,11 @@ public sealed partial class DialogueSystem
     static void ExtraSquadAtTheCap(World world, PopulationData data, PlayerFaction faction, Squad active)
     {
         var limits = data.Bodies;
-        if (SquadManagement.CappedHeads(world, faction) >= SquadManagement.HeadCap(world, faction, limits.MaxFactionSize) || active.Members.Count + 1 <= limits.MaxSquadSize
-            || SquadManagement.LedSquads(world, faction).Count < limits.MaxSquads)
+        int maxSquadSize = SquadManagement.SquadSizeCap(world, limits.MaxSquadSize);
+        int maxSquads = SquadManagement.MaxSquadsCap(world, limits.MaxSquads);
+        if (SquadManagement.CappedHeads(world, faction) >= SquadManagement.HeadCap(world, faction, limits.MaxFactionSize)
+            || active.Members.Count + 1 <= maxSquadSize
+            || SquadManagement.LedSquads(world, faction).Count < maxSquads)
         {
             return;
         }
@@ -108,7 +127,7 @@ public sealed partial class DialogueSystem
         if (!table.IsAlive(id)) return $"{cold.Name} is dead";
         if (!Recruitable(world, data, slot)) return $"{cold.Name} has no dialogue that makes them join";
         if (ActiveSquad(world, seat) is not { } squad) return "you have no squad";
-        if (squad.Members.Count >= data.Bodies.MaxSquadSize) return "your squad is full";
+        if (squad.Members.Count >= SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize)) return "your squad is full";
         return null;
     }
 
@@ -127,37 +146,48 @@ public sealed partial class DialogueSystem
     }
 
     /// <summary>
-    /// The character at <paramref name="slot"/> leaves its squad and joins the active squad of the human faction <paramref name="talker"/> is of (or
-    /// a new blank squad when it is full) as a player character.
-    /// </summary>
-    internal bool JoinPlayer(World world, int slot, CharacterCold talker) =>
-        JoinPlayer(world, _data, slot, world.Players.SeatOrFirst(world.Players.OfOrFirst(talker)));
-
-    /// <summary>
-    /// <see cref="JoinPlayer(World, int, CharacterCold)"/> into the first seat's squad with the data given, for callers outside the system (the
-    /// debug menu's Recruit row).
+    /// <see cref="JoinPlayer(World, PopulationData, int, PlayerSeat, CharacterCold?)"/> for the first seat, for callers outside the system (the debug
+    /// menu's Recruit row).
     /// </summary>
     internal static bool JoinPlayer(World world, PopulationData data, int slot) => JoinPlayer(world, data, slot, world.Player.Seat);
 
     /// <summary>
-    /// The character at <paramref name="slot"/> joins the active squad of <paramref name="seat"/> (or a new blank squad of its faction when it is
-    /// full) as a player character of the seat's faction.
+    /// The character at <paramref name="slot"/> joins <see cref="RecruitSquad"/> of <paramref name="seat"/> as a player character of the seat's
+    /// faction, or a new blank squad of the faction when that squad is full or one the seat's player may not control (Meitou: a recruit never lands
+    /// where its recruiter cannot order it).
     /// </summary>
-    internal static bool JoinPlayer(World world, PopulationData data, int slot, PlayerSeat seat)
+    internal static bool JoinPlayer(World world, PopulationData data, int slot, PlayerSeat seat, CharacterCold? talker = null)
     {
         var table = world.Characters;
-        var limits = data.Bodies;
         var faction = seat.Faction;
-        if (ActiveSquad(world, seat) is not { } squad) return false;
+        if (RecruitSquad(world, data, seat, talker) is not { } squad) return false;
 
         ExtraSquadAtTheCap(world, data, faction, squad);
-        if (squad.Members.Count >= limits.MaxSquadSize)
+        if (squad.Members.Count >= SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize) || !seat.MayControl(squad.Id))
         {
             squad = SquadManagement.NewSquad(world, faction, data.Db, table.Next[slot].Position, SquadManagement.FactionName(faction, data));
         }
 
         Join(world, data, slot, squad, faction.Index);
         return true;
+    }
+
+    /// <summary>
+    /// The squad a recruit of <paramref name="seat"/> joins: in multiplayer the squad of <paramref name="talker"/>, the player character who
+    /// recruited, while it is one of the seat's faction with room that the seat's player may control (Meitou: each player gets the recruit in the
+    /// squad they talked from); else the seat's active squad (<see cref="ActiveSquad(World, PlayerSeat)"/>, the original's rule).
+    /// </summary>
+    static Squad? RecruitSquad(World world, PopulationData data, PlayerSeat seat, CharacterCold? talker)
+    {
+        if (!world.IsMultiplayer || talker is not { IsPlayer: true }) return ActiveSquad(world, seat);
+
+        if (world.Squads.Find(talker.SquadId) is { Independent: false } own && SquadManagement.Mine(seat.Faction, own)
+            && own.Members.Count < SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize) && seat.MayControl(own.Id))
+        {
+            return own;
+        }
+
+        return ActiveSquad(world, seat);
     }
 
     /// <summary>

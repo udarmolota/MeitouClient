@@ -195,6 +195,16 @@ public sealed class ReplicaLink : IDisposable
     public event Action<ChatRefusal>? ChatRefused;
 
     /// <summary>
+    /// Raised on the pumping thread for each proximity voice frame relayed by the server (docs/replication.md "Proximity voice chat").
+    /// </summary>
+    public event Action<VoicePacket>? VoiceReceived;
+
+    /// <summary>
+    /// Raised on the pumping thread for each moderator's warning the server shows this player (docs/replication.md "Moderation").
+    /// </summary>
+    public event Action<HostWarning>? WarningReceived;
+
+    /// <summary>
     /// The server's reason, when it refused the hello.
     /// </summary>
     public string? RejectReason { get; private set; }
@@ -346,6 +356,12 @@ public sealed class ReplicaLink : IDisposable
                 case ServerMessage.Motd:
                     Volatile.Write(ref _motd, _reader.ReadString());
                     return false;
+                case ServerMessage.Voice:
+                    VoiceReceived?.Invoke(HubProtocol.ReadServerVoice(_reader));
+                    return false;
+                case ServerMessage.Warning:
+                    WarningReceived?.Invoke(HubProtocol.ReadWarning(_reader));
+                    return false;
                 default:
                     return false;
             }
@@ -486,8 +502,8 @@ public sealed class ReplicaLink : IDisposable
     }
 
     /// <summary>
-    /// Asks the server to carry out a host request (the server refuses a moderation request unless <see cref="IsAdmin"/>, any other unless
-    /// <see cref="IsHost"/>); the answer comes to <see cref="HostAnswered"/>.
+    /// Asks the server to carry out a host request (the server refuses a moderation request unless <see cref="IsAdmin"/>, a feedback save unless
+    /// the player is seated, any other unless <see cref="IsHost"/>); the answer comes to <see cref="HostAnswered"/>.
     /// </summary>
     public bool SendHostRequest(HostRequestKind kind, string text)
     {
@@ -514,6 +530,22 @@ public sealed class ReplicaLink : IDisposable
     }
 
     /// <summary>
+    /// Sends a proximity voice frame unreliably (where the transport supports it): <paramref name="sequence"/> and Opus <paramref name="payload"/>
+    /// (empty marks end of speech).
+    /// </summary>
+    public bool SendVoice(ushort sequence, ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length > HubProtocol.MaxVoiceFrameBytes) return false;
+
+        lock (_sendGate)
+        {
+            _writer.Reset();
+            HubProtocol.WriteClientVoice(_writer, sequence, payload);
+            return _connection.TrySendUnreliable(_writer.Written);
+        }
+    }
+
+    /// <summary>
     /// Logs in with the admin password the player typed, proven with the server's challenge (the server answers to <see cref="AdminAnswered"/>;
     /// <see cref="IsAdmin"/> once it took it); false before the challenge came.
     /// </summary>
@@ -525,11 +557,17 @@ public sealed class ReplicaLink : IDisposable
     }
 
     /// <summary>
-    /// The server answered an admin login (pumping thread).
+    /// Asks the server to take the admin's flag from this connection (the server answers <see cref="AdminAnswer.LoggedOut"/> to
+    /// <see cref="AdminAnswered"/>; the host's connection stays an admin's).
+    /// </summary>
+    public bool SendAdminLogout() => SendBare(ClientMessage.AdminLogout);
+
+    /// <summary>
+    /// The server answered an admin login or logout (pumping thread).
     /// </summary>
     void AdminGranted(AdminAnswer answer)
     {
-        if (answer == AdminAnswer.Granted) Volatile.Write(ref _adminGranted, true);
+        if (answer is AdminAnswer.Granted or AdminAnswer.LoggedOut) Volatile.Write(ref _adminGranted, answer == AdminAnswer.Granted);
 
         AdminAnswered?.Invoke(answer);
     }
@@ -569,6 +607,19 @@ public sealed class ReplicaLink : IDisposable
     /// Asks the server for every stream's keyframe.
     /// </summary>
     public bool RequestResync() => SendBare(ClientMessage.Resync);
+
+    /// <summary>
+    /// Tells the server the player confirmed the warning <paramref name="id"/> (<see cref="WarningReceived"/>).
+    /// </summary>
+    public bool SendWarningSeen(long id)
+    {
+        lock (_sendGate)
+        {
+            _writer.Reset();
+            HubProtocol.WriteWarningSeen(_writer, id);
+            return _connection.TrySend(_writer.Written);
+        }
+    }
 
     /// <summary>
     /// Sends a message of <paramref name="kind"/> with no fields.

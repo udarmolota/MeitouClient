@@ -24,6 +24,11 @@ public sealed class GameDatabase
     readonly HashSet<string> _translationOnly = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Ids of the records Meitou's built-in features added or completed (<see cref="BuiltInRecords"/>).
+    /// </summary>
+    readonly HashSet<string> _builtIn = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Whether the records this database makes are local (<see cref="GameRecord.IsLocal"/>): it is a level file's own database, whose records no
     /// other copy of the game data has by string id.
     /// </summary>
@@ -33,6 +38,14 @@ public sealed class GameDatabase
     /// Every loaded record by string id.
     /// </summary>
     public IReadOnlyDictionary<string, GameRecord> Records => _records;
+
+    /// <summary>
+    /// Ids of the records a built-in feature of Meitou added, completed or unlocked after the files (the copper drills,
+    /// <see cref="Gameplay.Construction.CopperDrills"/>, and the stock town buildings and their copies,
+    /// <see cref="Gameplay.Construction.StockBuildings"/>), which its setting may keep out of play; a record a data file defined whole and Meitou left
+    /// alone is not listed.
+    /// </summary>
+    public IReadOnlySet<string> BuiltInRecords => _builtIn;
 
     /// <summary>
     /// Changes whenever a file, a translation or a post-pass adds, removes or changes records: what an index built over them checks.
@@ -134,7 +147,7 @@ public sealed class GameDatabase
     /// Reads and applies every file of <paramref name="loadOrder"/>: the core files, the language's core translation, the mods, then the translation
     /// of the first mod that has one (docs/formats/localisation.md, "Data translation"). <paramref name="edit"/> (the code mods' data phase,
     /// docs/modding.md "Data phase") runs on the merged records after the translations and before the loader's own passes (wall masters, gear
-    /// blueprints), so its changes are treated like a last data file's.
+    /// blueprints, the copper drills), so its changes are treated like a last data file's.
     /// </summary>
     public static GameDatabase Load(LoadOrder loadOrder, Action<GameDatabase>? edit = null)
     {
@@ -156,6 +169,8 @@ public sealed class GameDatabase
         edit?.Invoke(db);
         db.AddWallMasters();
         db.AddGearBlueprints();
+        Gameplay.Construction.CopperDrills.Add(db);
+        Gameplay.Construction.StockBuildings.Add(db);
         return db;
     }
 
@@ -347,6 +362,25 @@ public sealed class GameDatabase
         }
     }
 
+    /// <summary>
+    /// Adds a record a built-in feature made (<see cref="Gameplay.Construction.CopperDrills"/>) and returns it.
+    /// </summary>
+    internal GameRecord AddBuiltIn(GameRecord record)
+    {
+        Version++;
+        _records.Add(record.StringId, record);
+        return record;
+    }
+
+    /// <summary>
+    /// Lists <paramref name="id"/> in <see cref="BuiltInRecords"/>.
+    /// </summary>
+    internal void MarkBuiltIn(string id)
+    {
+        Version++;
+        _builtIn.Add(id);
+    }
+
     #endregion
 
     #region Merging
@@ -354,21 +388,52 @@ public sealed class GameDatabase
     /// <summary>
     /// Copies every value and reference of <paramref name="from"/> onto <paramref name="to"/>, replacing values of the same key and kind.
     /// </summary>
-    static void CopyFields(GameRecord from, GameRecord to)
+    internal static void CopyFields(GameRecord from, GameRecord to)
     {
-        to.BoolTable.EnsureCapacity(to.BoolTable.Count + from.BoolTable.Count);
-        to.FloatTable.EnsureCapacity(to.FloatTable.Count + from.FloatTable.Count);
-        to.IntTable.EnsureCapacity(to.IntTable.Count + from.IntTable.Count);
-        to.StringTable.EnsureCapacity(to.StringTable.Count + from.StringTable.Count);
-        foreach (var (k, v) in from.BoolTable) to.BoolTable[k] = v;
-        foreach (var (k, v) in from.FloatTable) to.FloatTable[k] = v;
-        foreach (var (k, v) in from.IntTable) to.IntTable[k] = v;
-        foreach (var (k, v) in from.Vector3Table) to.Vector3Table[k] = v;
-        foreach (var (k, v) in from.Vector4Table) to.Vector4Table[k] = v;
-        foreach (var (k, v) in from.StringTable) to.StringTable[k] = v;
-        foreach (var (k, v) in from.FilenameTable) to.FilenameTable[k] = v;
+        if (from.BoolTableOrNull is { Count: > 0 } bools) CopyTable(bools, to.BoolTable);
+        if (from.FloatTableOrNull is { Count: > 0 } floats) CopyTable(floats, to.FloatTable);
+        if (from.IntTableOrNull is { Count: > 0 } ints) CopyTable(ints, to.IntTable);
+        if (from.Vector3TableOrNull is { Count: > 0 } v3s) CopyTable(v3s, to.Vector3Table);
+        if (from.Vector4TableOrNull is { Count: > 0 } v4s) CopyTable(v4s, to.Vector4Table);
+        if (from.StringTableOrNull is { Count: > 0 } strings) CopyTable(strings, to.StringTable);
+        if (from.FilenameTableOrNull is { Count: > 0 } filenames) CopyTable(filenames, to.FilenameTable);
         foreach (var list in from.ReferenceLists)
             foreach (var r in from.GetReferences(list)) to.ReferenceList(list)[r.TargetStringId] = r.Values;
+    }
+
+    /// <summary>
+    /// Copies the values of <paramref name="from"/> whose key and kind <paramref name="to"/> lacks, and each reference list <paramref name="to"/> has
+    /// no entry in, keeping everything <paramref name="to"/> has.
+    /// </summary>
+    internal static void CopyMissingFields(GameRecord from, GameRecord to)
+    {
+        if (from.BoolTableOrNull is { Count: > 0 } bools) CopyMissingTable(bools, to.BoolTable);
+        if (from.FloatTableOrNull is { Count: > 0 } floats) CopyMissingTable(floats, to.FloatTable);
+        if (from.IntTableOrNull is { Count: > 0 } ints) CopyMissingTable(ints, to.IntTable);
+        if (from.Vector3TableOrNull is { Count: > 0 } v3s) CopyMissingTable(v3s, to.Vector3Table);
+        if (from.Vector4TableOrNull is { Count: > 0 } v4s) CopyMissingTable(v4s, to.Vector4Table);
+        if (from.StringTableOrNull is { Count: > 0 } strings) CopyMissingTable(strings, to.StringTable);
+        if (from.FilenameTableOrNull is { Count: > 0 } filenames) CopyMissingTable(filenames, to.FilenameTable);
+        foreach (var list in from.ReferenceLists.Where(l => to.ReferenceCount(l) == 0))
+            foreach (var r in from.GetReferences(list)) to.ReferenceList(list)[r.TargetStringId] = r.Values;
+    }
+
+    /// <summary>
+    /// Copies every entry of <paramref name="from"/> into <paramref name="to"/>, replacing existing keys.
+    /// </summary>
+    static void CopyTable<T>(Dictionary<string, T> from, Dictionary<string, T> to)
+    {
+        to.EnsureCapacity(to.Count + from.Count);
+        foreach (var (k, v) in from) to[k] = v;
+    }
+
+    /// <summary>
+    /// Copies every entry of <paramref name="from"/> whose key <paramref name="to"/> lacks.
+    /// </summary>
+    static void CopyMissingTable<T>(Dictionary<string, T> from, Dictionary<string, T> to)
+    {
+        to.EnsureCapacity(to.Count + from.Count);
+        foreach (var (k, v) in from) to.TryAdd(k, v);
     }
 
     /// <summary>
@@ -448,13 +513,13 @@ public sealed class GameDatabase
     /// </summary>
     internal static void CopyFields(FcsRecord source, GameRecord record)
     {
-        Merge(record.BoolTable, source.Bools);
-        Merge(record.FloatTable, source.Floats);
-        Merge(record.IntTable, source.Ints);
-        Merge(record.Vector3Table, source.Vector3S);
-        Merge(record.Vector4Table, source.Vector4S);
-        Merge(record.StringTable, source.Strings);
-        Merge(record.FilenameTable, source.Filenames);
+        if (source.BoolsOrNull is { Count: > 0 } bools) Merge(record.BoolTable, bools);
+        if (source.FloatsOrNull is { Count: > 0 } floats) Merge(record.FloatTable, floats);
+        if (source.IntsOrNull is { Count: > 0 } ints) Merge(record.IntTable, ints);
+        if (source.Vector3SOrNull is { Count: > 0 } v3s) Merge(record.Vector3Table, v3s);
+        if (source.Vector4SOrNull is { Count: > 0 } v4s) Merge(record.Vector4Table, v4s);
+        if (source.StringsOrNull is { Count: > 0 } strings) Merge(record.StringTable, strings);
+        if (source.FilenamesOrNull is { Count: > 0 } filenames) Merge(record.FilenameTable, filenames);
         MergeReferences(record, source);
         MergeInstances(record, source);
     }
@@ -465,7 +530,9 @@ public sealed class GameDatabase
     /// </summary>
     static void MergeReferences(GameRecord record, FcsRecord source)
     {
-        foreach (var (list, refs) in source.References)
+        if (source.ReferencesOrNull is not { Count: > 0 } references) return;
+
+        foreach (var (list, refs) in references)
         {
             var target = record.ReferenceList(list);
             target.EnsureCapacity(target.Count + refs.Count);   // grown once (fewer needed when some repeat or go)
@@ -483,9 +550,11 @@ public sealed class GameDatabase
     /// </summary>
     static void MergeInstances(GameRecord record, FcsRecord source)
     {
-        foreach (var si in source.Instances)
+        if (source.InstancesOrNull is not { Count: > 0 } sourceInstances) return;
+
+        var instances = record.MutableInstances;
+        foreach (var si in sourceInstances)
         {
-            var instances = record.MutableInstances;
             if (si.IsRemoved)
             {
                 // The game clears the instance but keeps its entry.

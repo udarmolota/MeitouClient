@@ -22,8 +22,9 @@ public sealed record MatchedItem(ulong Id, long? Updated = null)
 public sealed record BuiltInMod(string? ModName, string? CodeId, string Setting, MatchedItem[] Items);
 
 /// <summary>
-/// An RE_Kenshi mod whose plugin does not run in Meitou, with an endorsed Steam Workshop port. The original is identified by its
-/// Workshop items or known <c>.mod</c> name. The port has a title, Workshop item, maintainer and an optional local <c>.mod</c> name.
+/// An RE_Kenshi mod whose plugin does not run in Meitou (or a mod an independent feature replaces), with an endorsed Steam Workshop port. The
+/// original is identified by its Workshop items or known <c>.mod</c> name. The port has a title, Workshop item, maintainer and an optional
+/// local <c>.mod</c> name.
 /// </summary>
 public sealed record EndorsedPort(string? ModName, MatchedItem[] Items, string Port, string? PortModName, ulong PortWorkshopId, string Maintainer);
 
@@ -103,10 +104,28 @@ public static class CoveredMods
         ]);
 
     /// <summary>
+    /// Erei's data mod "Copper Ore Drills" (<c>Copper drill</c>, workshop 893422439, its 2021-04-30 update), whose drills Meitou adds under the
+    /// same ids, and its translations, matched by their workshop items: Chinese (1613835046, 2019-01-04; 1814478143, 2019-07-29), Japanese
+    /// (2268318171, 2020-11-11), French (2106790219, 2020-05-23), Ukrainian (2701175909, 2023-02-27), Spanish (3024516624, 2023-08-23) and Russian
+    /// (2488828559, 2021-05-16).
+    /// </summary>
+    public static readonly BuiltInMod CopperDrills = new("Copper drill", null, "Copper drills in the Advanced settings",
+        [
+            new(893422439, 1619768141),
+            new(1613835046, 1546581536),
+            new(1814478143, 1564409851),
+            new(2268318171, 1605097841),
+            new(2106790219, 1590269699),
+            new(2701175909, 1677538428),
+            new(3024516624, 1692790415),
+            new(2488828559, 1621160793),
+        ]);
+
+    /// <summary>
     /// The mods Meitou has built in.
     /// </summary>
     public static IReadOnlyList<BuiltInMod> BuiltIn { get; } =
-        [RekenshiXp, XpPort, SwampTurtleFix, CharacterHighlight, MuteFlies, ImmersiveFlies, SquadLimits];
+        [RekenshiXp, XpPort, SwampTurtleFix, CharacterHighlight, MuteFlies, ImmersiveFlies, SquadLimits, CopperDrills];
 
     /// <summary>
     /// Emkej's "Loot-Scoot-Execute" (workshop 3675700748, matched against its 2026-04-26 update, and its "MCM fork" 3813852124, its 2026-11-13
@@ -356,6 +375,39 @@ public static class CoveredMods
         "xp_info", [new(3795213616, 1788472284)], "[Meitou Client] XP Info Port", "XpInfo", 3844431170, "dxseba");
 
     /// <summary>
+    /// luckyren's "Cannibalism" (workshop 3797113265, matched against its 2026-09-08 update), with SavageBulldog's multiplayer port.
+    /// </summary>
+    static readonly EndorsedPort CannibalismMultiplayer = new(
+        "CannibalismTask", [new(3797113265, 1788868831)], "[MeitouClient] Cannibalism Port", "MeitouCannibalismPort", 3856990942, "SavageBulldog");
+
+    /// <summary>
+    /// Lingyang crow's "Sparring" (workshop 3776308916, matched against its 2026-08-29 update), with SavageBulldog's multiplayer port.
+    /// </summary>
+    static readonly EndorsedPort SparringMultiplayer = new(
+        "Sparring", [new(3776308916, 1788023150)], "[MeitouClient] Sparring Port", "MeitouSparringPort", 3857271598, "SavageBulldog");
+
+    /// <summary>
+    /// enth's "Nitoryu: Dual Wielding Combat System" (workshop 3812165089, matched against its 2026-10-18 update), with SavageBulldog's
+    /// multiplayer port.
+    /// </summary>
+    static readonly EndorsedPort NitoryuMultiplayer = new(
+        "Nitoryu", [new(3812165089, 1792351233)], "[MeitouClient] Nitoryu Port", "MeitouNitoryuPort", 3857167195, "SavageBulldog");
+
+    /// <summary>
+    /// STuRoK's "Fixcrate - Stack Stolen Items" (workshop 3254455623, matched against its 2024-05-27 update), with SavageBulldog's
+    /// independent feature replacement "[MeitouClient & Kenshi] Lost Property Barrel".
+    /// </summary>
+    static readonly EndorsedPort LostPropertyBarrel = new(
+        "Fixcrate", [new(3254455623, 1716782527)], "[MeitouClient & Kenshi] Lost Property Barrel", "MeitouLostPropertyBarrel", 3858490681, "SavageBulldog");
+
+    /// <summary>
+    /// LEOPARD's "Skill Level Up Info (QoL)" (workshop 3829848328, matched against its 2026-11-21 update), with SavageBulldog's multiplayer port.
+    /// </summary>
+    static readonly EndorsedPort SkillLevelUpInfo = new(
+        "SkillLevelUpInfo", [new(3829848328, 1795297596)], "[MeitouClient] Skill Level Up Info Port", "MeitouSkillLevelUpInfoPort",
+        3857956556, "SavageBulldog");
+
+    /// <summary>
     /// Steam Workshop ports Meitou endorses. For originals with alternatives, the first entry is the default offer.
     /// </summary>
     public static IReadOnlyList<EndorsedPort> Endorsed { get; } =
@@ -412,6 +464,8 @@ public static class CoveredMods
         new(null, [new(3841482484)], "[Meitou Client] Transmog Port", null, 3845651204, "dxseba"),
         new(null, [new(3799167934)], "[Meitou Client] Uncap Defence Port", null, 3845651234, "dxseba"),
         new("Sparring", [new(3776308916)], "[Meitou] Sparring", "SparringMeitou", 3842016392, "BeatTheCount"),
+
+        CannibalismMultiplayer, SparringMultiplayer, NitoryuMultiplayer, LostPropertyBarrel, SkillLevelUpInfo,
     ];
 
     /// <summary>

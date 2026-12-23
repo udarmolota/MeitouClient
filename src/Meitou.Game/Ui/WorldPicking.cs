@@ -69,9 +69,10 @@ sealed class WorldPicking(PlayerInterface player)
 
     /// <summary>
     /// The host's test for where a ray enters a building seen from outside (its interior not shown), within a distance; null when none is in the way.
-    /// The flag says the target at that distance is drawn wherever it stands (a character), so one in the open on the building is not hidden.
+    /// The first flag says the target at that distance is drawn wherever it stands (a character), so one in the open on the building is not hidden;
+    /// the second that it is the player's own, so a building that holds it does not hide it.
     /// </summary>
-    public Func<Vector3, Vector3, float, bool, float?>? ClosedBuildingHit { get; set; }
+    public Func<Vector3, Vector3, float, bool, bool, float?>? ClosedBuildingHit { get; set; }
 
     /// <summary>
     /// The host's test for where a ray meets a shown floor or wall of a building in the interior view, within a distance; null when none is in the
@@ -392,9 +393,9 @@ sealed class WorldPicking(PlayerInterface player)
     #region Characters
 
     /// <summary>
-    /// The viewer's character under the pixel (capsule from the feet up, a little fatter with distance), if any; not another clan's.
+    /// The viewer's selectable character under the pixel (capsule from the feet up, a little fatter with distance), if any; not another clan's.
     /// </summary>
-    public CharacterId? Pick(Vector2 pixel) => PickWhere(pixel, player.IsViewers);
+    public CharacterId? Pick(Vector2 pixel) => PickWhere(pixel, player.MaySelect);
 
     /// <summary>
     /// A living character of anyone else's (another clan's too) under the pixel: what a right click attacks (hostility is not checked yet).
@@ -634,18 +635,60 @@ sealed class WorldPicking(PlayerInterface player)
     /// </summary>
     internal IReadOnlyList<CharacterId> InBox(Vector2 a, Vector2 b)
     {
-        float x0 = MathF.Min(a.X, b.X), x1 = MathF.Max(a.X, b.X), y0 = MathF.Min(a.Y, b.Y), y1 = MathF.Max(a.Y, b.Y);
         var list = new List<CharacterId>();
         foreach (var c in player.Session.CurrentSnapshot.Characters)
-        {
-            if (!player.IsViewers(c)) continue;
-
-            var p = player.Where(c) + new Vector3(0, PlayerInterface.CharacterHeight / 2, 0);
-            if (Vector3.Distance(player.Eye, p) > PlayerInterface.BoxSelectRange) continue;
-            if (player.Project(p) is { } s && s.X >= x0 && s.X <= x1 && s.Y >= y0 && s.Y <= y1) list.Add(c.Id);
-        }
+            if (player.MaySelect(c) && BoxedAt(c, a, b) is not null) list.Add(c.Id);
 
         return list;
+    }
+
+    /// <summary>
+    /// Of the characters not the player's that are drawn and whose middle projects into the screen box from <paramref name="a"/> to
+    /// <paramref name="b"/> within the box-select range, the one nearest the box's centre on the screen; null for none (Advanced setting Box select
+    /// inspects, docs/game/ui-input.md "Selection").
+    /// </summary>
+    internal CharacterId? StrangerInBox(Vector2 a, Vector2 b)
+    {
+        var centre = (a + b) / 2;
+        CharacterId? best = null;
+        float bestDistance = float.MaxValue;
+        foreach (var c in player.Session.CurrentSnapshot.Characters)
+        {
+            // not drawn: not picked, as a click needs a visible character
+            if (player.MaySelect(c) || player.StealthView.HiddenInWorld?.Invoke(c.Id) == true) continue;
+            if (BoxedAt(c, a, b) is not { } s || Vector2.Distance(s, centre) >= bestDistance || BoxObscured(c, s)) continue;
+
+            (best, bestDistance) = (c.Id, Vector2.Distance(s, centre));
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Whether the character's middle, seen through its screen point <paramref name="s"/>, is hidden behind a building, as a click's pick tests it
+    /// (<see cref="PlayerInterface.Obscured"/>): a box shows nobody a click could not reach.
+    /// </summary>
+    bool BoxObscured(CharacterSnapshot c, Vector2 s)
+    {
+        if (player.Ray(s) is not { } ray) return true;
+
+        var middle = player.Where(c) + new Vector3(0, PlayerInterface.CharacterHeight / 2, 0);
+        return player.Obscured(ray, Vector3.Dot(middle - ray.Origin, ray.Direction), drawn: true);
+    }
+
+    /// <summary>
+    /// Where the character's middle projects on the screen when it lies inside the box from <paramref name="a"/> to <paramref name="b"/> within the
+    /// box-select range; null otherwise.
+    /// </summary>
+    Vector2? BoxedAt(CharacterSnapshot c, Vector2 a, Vector2 b)
+    {
+        var p = player.Where(c) + new Vector3(0, PlayerInterface.CharacterHeight / 2, 0);
+        if (Vector3.Distance(player.Eye, p) > PlayerInterface.BoxSelectRange) return null;
+        if (player.Project(p) is not { } s) return null;
+
+        var min = Vector2.Min(a, b);
+        var max = Vector2.Max(a, b);
+        return s.X >= min.X && s.X <= max.X && s.Y >= min.Y && s.Y <= max.Y ? s : null;
     }
 
     #endregion
@@ -727,10 +770,13 @@ sealed class WorldPicking(PlayerInterface player)
 
     /// <summary>
     /// Where the ray meets a building without collision (a farm) by its plot (<see cref="Building.PlacementServices.Plot"/>, an engine stand-in):
-    /// just before the ground, when the ground the ray meets at <paramref name="ground"/> lies inside the placed hull; null otherwise.
+    /// just before its supporting surface inside the placed hull. A plot built on another building rests at its placed height
+    /// <paramref name="floor"/>, which the ray can reach even when the terrain below is cut away.
     /// </summary>
-    internal static float? PlotT((Vector3 Origin, Vector3 Direction) ray, Vector2[] hull, float? ground)
+    internal static float? PlotT((Vector3 Origin, Vector3 Direction) ray, Vector2[] hull, float? ground, float? floor = null)
     {
+        const float beforeSurface = 0.01f;
+        if (floor is { } y) return BuildMode.RayPrism(ray.Origin, ray.Direction, hull, y, y) - beforeSurface;
         if (ground is not { } t) return null;
 
         var at = ray.Origin + ray.Direction * t;
@@ -747,7 +793,7 @@ sealed class WorldPicking(PlayerInterface player)
             else if (MathF.Sign(side) != sign) return null;
         }
 
-        return t - 0.01f;
+        return t - beforeSurface;
     }
 
     /// <summary>

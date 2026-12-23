@@ -108,7 +108,7 @@ public sealed partial class LockSystem
             FindBashers(world);
         }
 
-        for (int s = 0; s < table.HighWater; s++)
+        foreach (int s in table.Slots(ColdColumn.Bashing))
         {
             // The bashes follow the fights; a way through a door (StartDoorWay) runs without them too.
             if (!next[s].Alive || table.Cold(s) is not { Bashing: { } doorId } c || Combat is null && c.DoorWay is null) continue;
@@ -527,7 +527,8 @@ public sealed partial class LockSystem
             return true;
 
         var c = world.Characters.Cold(s)!;
-        return c.IsImprisoned || WayThrough(world, s, building) != DoorWayKind.None;
+        return c.IsImprisoned || world.Players.InnRentals.HasTenantInBuilding(world, building, c.Faction)
+            || WayThrough(world, s, building) != DoorWayKind.None;
     }
 
     /// <summary>
@@ -542,6 +543,7 @@ public sealed partial class LockSystem
 
         string building = world.Sight.PlaceKey(place);
         if (building == world.Sight.BuildingOf(s) || !world.Fixtures.IsShut(building)) return true;
+        if (world.Characters.Cold(s) is { } c && world.Players.InnRentals.HasTenantInBuilding(world, building, c.Faction)) return true;
         return WayThrough(world, s, building, order: true) != DoorWayKind.None;
     }
 
@@ -633,7 +635,7 @@ public sealed partial class LockSystem
             return;
         }
 
-        if (door is null || door.DoorBroken || door.Motion is DoorMotion.Open or DoorMotion.Opening || world.Fixtures.DoorSpotOf(door) is not { } spot)
+        if (door is null || door.OpenForEntry || world.Fixtures.DoorSpotOf(door) is not { } spot)
         {
             WalkOn(table, s, c);
             return;
@@ -707,7 +709,7 @@ public sealed partial class LockSystem
     {
         if (c.StaggeredUntil > world.Tick) return;   // a stagger interrupts the picking
 
-        var work = PickWorkOf(world, c, door.Clips.Lockpick);
+        var work = PickWorkOf(world, c);
         var outcome = Picking.Step(world, s, door, world.TickSeconds, Crimes);
         if (outcome == PickOutcome.Sheathing) return;
 
@@ -726,7 +728,7 @@ public sealed partial class LockSystem
     /// </summary>
     void CutOnTheWay(World world, int s, CharacterCold c, Fixture door)
     {
-        StampCutWork(world, c, door.Clips.Lockpick);
+        StampCutWork(world, c);
         if (!Picking.CutLock(world, s, door, world.TickSeconds, Crimes)) return;
 
         world.EmitSound(SoundKind.Unlocked, s, world.Characters.Next[s].Position);

@@ -90,6 +90,16 @@ internal sealed class MeitouCharacterEditor
     string _gridSearch = "";
 
     /// <summary>
+    /// Left-panel area under the race card, where the Race / Subrace Grid Picker opens (set each frame by the left panel).
+    /// </summary>
+    UiRect _racePickerArea;
+
+    /// <summary>
+    /// Whether the open Grid Picker picks a race or subrace, so it opens under the race card instead of in the right panel.
+    /// </summary>
+    bool RacePickerOpen => _gridPickerKind is GridPickerKind.Race or GridPickerKind.Subrace;
+
+    /// <summary>
     /// Last character shown (resets open grid picker when switching characters).
     /// </summary>
     Simulation.CharacterId _lastChar;
@@ -167,7 +177,7 @@ internal sealed class MeitouCharacterEditor
         // Right panel (Body / Face / Hair) slides in from right edge for non-animal characters.
         var rightR = new UiRect(viewportW - margin - rightW + (1f - ease) * 34f * s, margin, rightW, panelH);
         LastRightPanelLeft = !isAnimal && draft is not null ? viewportW - margin - rightW : 0f;
-        bool pickerOpen = HasGridPicker && draft is not null && !isAnimal;
+        bool pickerOpen = HasGridPicker && !RacePickerOpen && draft is not null && !isAnimal;
         if (!isAnimal && draft is not null)
         {
             canvas.Input.RegisterOverlayHitArea(rightR);
@@ -176,11 +186,12 @@ internal sealed class MeitouCharacterEditor
             canvas.Renderer.PopOpacity();
         }
 
-        // Optional Race / Subrace / Face / Hair / Beard Grid Picker dialog docked inside the right panel so the 3D character stays visible.
+        // Optional Grid Picker: a race or subrace one under the race card, the others docked in the right panel, so the 3D character stays visible.
         if (HasGridPicker && draft is not null && !isAnimal)
         {
             _gridProgress = canvas.Motion.Advance(_gridProgress, GridDuration);
-            DrawGridPickerDialog(canvas, player, panel, session, draft, rightR,
+            var areaR = RacePickerOpen ? _racePickerArea : RightPickerArea(rightR, s);
+            DrawGridPickerDialog(canvas, player, panel, session, draft, areaR,
                 portraitAtlas, portraitAtlasW, portraitAtlasH, s);
         }
 
@@ -221,13 +232,15 @@ internal sealed class MeitouCharacterEditor
         float nameCardH = session.Characters.Count > 1 ? 82f * s : 52f * s;
         var nameCardR = new UiRect(x, y, innerW, nameCardH);
         MeitouPanelHelpers.DrawWarmWell(canvas, nameCardR, 4f);
-        DrawIdentityCard(canvas, player, panel, session, draft, isAnimal, nameCardR, s);
+        DrawIdentityCard(canvas, panel, session, draft, isAnimal, nameCardR, s);
         y += nameCardH + 8f * s;
 
         // Reserve bottom space for Tools + Confirm.
+        bool showShapesToggle = panel.CurrentHasHideableShapes;
         float confirmH = 38f * s;
         float toolsH = 28f * s;
-        float bottomReserved = confirmH + 8f * s + toolsH + 10f * s + pad;
+        float gap = 6f * s;
+        float bottomReserved = confirmH + 8f * s + toolsH + (showShapesToggle && !isAnimal ? toolsH + gap : 0f) + 10f * s + pad;
         float bottomY = winR.Y + winR.Height - bottomReserved;
 
         if (!isAnimal && draft is not null && panel.EditorData is { } data)
@@ -239,47 +252,72 @@ internal sealed class MeitouCharacterEditor
             DrawRaceCard(canvas, player, panel, session, draft, data.Db, raceCardR, s);
             y += raceCardH + 8f * s;
 
-            // Split remaining vertical space between Race Stats (dark well) and Race Description (dark well).
-            float availH = MathF.Max(0f, bottomY - y);
-            float gapH = 8f * s;
-            float minStatsH = MathF.Min(96f * s, MathF.Max(0f, availH - gapH) * 0.5f);
-            float maxStatsH = MathF.Max(minStatsH, MathF.Min(188f * s, MathF.Max(0f, availH - gapH)));
-            float statsH = Math.Clamp(availH * 0.44f, minStatsH, maxStatsH);
-            var statsCardR = new UiRect(x, y, innerW, statsH);
-            MeitouPanelHelpers.DrawWarmWell(canvas, statsCardR, 4f);
-            DrawRaceStatsCard(canvas, player, panel, session, draft.Race, statsCardR, s);
-            y += statsH + gapH;
-
-            float descH = MathF.Max(0f, bottomY - y);
-            if (descH > 24f * s)
-            {
-                var descCardR = new UiRect(x, y, innerW, descH);
-                MeitouPanelHelpers.DrawWarmWell(canvas, descCardR, 4f);
-                DrawRaceDescriptionCard(canvas, draft.Race, descCardR, s);
-            }
+            // The race picker covers the stats and description cards.
+            var infoR = new UiRect(x, y, innerW, MathF.Max(0f, bottomY - y));
+            _racePickerArea = new UiRect(x, y, innerW, MathF.Max(0f, infoR.Height - 8f * s));
+            if (!RacePickerOpen) DrawRaceInfoCards(canvas, player, panel, session, draft.Race, infoR, s);
         }
 
-        // Bottom Tools row (Clothes, Import, Export) + Confirm.
+        // Bottom Tools row (Clothes, optional Shapes beside it, Import, Export) + Confirm.
         float toolsY = winR.Y + winR.Height - pad - confirmH - 8f * s - toolsH;
-        float gap = 6f * s;
+        string clothesCaption = CharacterEditorPanel.EditorCaption("ClothesButton");
+        string shapesCaption = CharacterEditorPanel.ShapesCaption();
+        string importCaption = CharacterEditorPanel.EditorCaption("ImportButton");
+        string exportCaption = CharacterEditorPanel.EditorCaption("ExportButton");
         if (isAnimal)
         {
-            var clothesR = new UiRect(x, toolsY, innerW, toolsH);
-            if (canvas.ForgedButton(KitMotion.Id(0x7E10u), clothesR, CharacterEditorPanel.EditorCaption("ClothesButton"), selected: session.Clothes, fontSize: 12f))
-                session.Clothes = !session.Clothes;
+            if (showShapesToggle)
+            {
+                float bw = (innerW - gap) * 0.5f;
+                if (canvas.ForgedButton(KitMotion.Id(0x7E10u), new UiRect(x, toolsY, bw, toolsH), clothesCaption,
+                    selected: session.Clothes, fontSize: 12f))
+                    session.Clothes = !session.Clothes;
+                if (canvas.ForgedButton(KitMotion.Id(0x7E14u), new UiRect(x + bw + gap, toolsY, bw, toolsH), shapesCaption,
+                    selected: session.ShowModShapes, fontSize: 12f))
+                    session.ShowModShapes = !session.ShowModShapes;
+            }
+            else
+            {
+                var clothesR = new UiRect(x, toolsY, innerW, toolsH);
+                if (canvas.ForgedButton(KitMotion.Id(0x7E10u), clothesR, clothesCaption, selected: session.Clothes, fontSize: 12f))
+                    session.Clothes = !session.Clothes;
+            }
         }
-        else
+        else if (showShapesToggle)
         {
-            float bw = (innerW - gap * 2f) / 3f;
-            if (canvas.ForgedButton(KitMotion.Id(0x7E10u), new UiRect(x, toolsY, bw, toolsH), CharacterEditorPanel.EditorCaption("ClothesButton"), selected: session.Clothes, fontSize: 12f))
+            float bw = (innerW - gap) * 0.5f;
+            float togglesY = toolsY - toolsH - gap;
+            if (canvas.ForgedButton(KitMotion.Id(0x7E10u), new UiRect(x, togglesY, bw, toolsH), clothesCaption,
+                selected: session.Clothes, fontSize: 12f))
                 session.Clothes = !session.Clothes;
-            if (canvas.ForgedButton(KitMotion.Id(0x7E11u), new UiRect(x + bw + gap, toolsY, bw, toolsH), CharacterEditorPanel.EditorCaption("ImportButton"), fontSize: 12f)
+            if (canvas.ForgedButton(KitMotion.Id(0x7E14u), new UiRect(x + bw + gap, togglesY, bw, toolsH), shapesCaption,
+                selected: session.ShowModShapes, fontSize: 12f))
+                session.ShowModShapes = !session.ShowModShapes;
+            if (canvas.ForgedButton(KitMotion.Id(0x7E11u), new UiRect(x, toolsY, bw, toolsH), importCaption, fontSize: 12f)
                 && panel.EditorData is { } ed)
             {
                 panel.Files.ShowExportFolder(ed.InstallRoot);
                 player.FaithfulScreens.Open("file");
             }
-            if (canvas.ForgedButton(KitMotion.Id(0x7E12u), new UiRect(x + (bw + gap) * 2f, toolsY, bw, toolsH), CharacterEditorPanel.EditorCaption("ExportButton"), fontSize: 12f)
+            if (canvas.ForgedButton(KitMotion.Id(0x7E12u), new UiRect(x + bw + gap, toolsY, bw, toolsH), exportCaption, fontSize: 12f)
+                && draft is not null && panel.EditorData is { } ed2)
+            {
+                panel.Files.ExportLook(draft, ed2.InstallRoot);
+            }
+        }
+        else
+        {
+            float bw = (innerW - gap * 2f) / 3f;
+            if (canvas.ForgedButton(KitMotion.Id(0x7E10u), new UiRect(x, toolsY, bw, toolsH), clothesCaption,
+                selected: session.Clothes, fontSize: 12f))
+                session.Clothes = !session.Clothes;
+            if (canvas.ForgedButton(KitMotion.Id(0x7E11u), new UiRect(x + bw + gap, toolsY, bw, toolsH), importCaption, fontSize: 12f)
+                && panel.EditorData is { } ed)
+            {
+                panel.Files.ShowExportFolder(ed.InstallRoot);
+                player.FaithfulScreens.Open("file");
+            }
+            if (canvas.ForgedButton(KitMotion.Id(0x7E12u), new UiRect(x + (bw + gap) * 2f, toolsY, bw, toolsH), exportCaption, fontSize: 12f)
                 && draft is not null && panel.EditorData is { } ed2)
             {
                 panel.Files.ExportLook(draft, ed2.InstallRoot);
@@ -295,14 +333,39 @@ internal sealed class MeitouCharacterEditor
     }
 
     /// <summary>
+    /// Splits <paramref name="areaR"/> between the Race Stats and Race Description dark wells.
+    /// </summary>
+    static void DrawRaceInfoCards(KitCanvas canvas, PlayerInterface player, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
+        GameRecord race, UiRect areaR, float s)
+    {
+        float availH = areaR.Height;
+        float gapH = 8f * s;
+        float minStatsH = MathF.Min(96f * s, MathF.Max(0f, availH - gapH) * 0.5f);
+        float maxStatsH = MathF.Max(minStatsH, MathF.Min(188f * s, MathF.Max(0f, availH - gapH)));
+        float statsH = Math.Clamp(availH * 0.44f, minStatsH, maxStatsH);
+        var statsCardR = new UiRect(areaR.X, areaR.Y, areaR.Width, statsH);
+        MeitouPanelHelpers.DrawWarmWell(canvas, statsCardR, 4f);
+        DrawRaceStatsCard(canvas, player, panel, session, race, statsCardR, s);
+
+        float descH = availH - statsH - gapH;
+        if (descH <= 24f * s) return;
+
+        var descCardR = new UiRect(areaR.X, areaR.Y + statsH + gapH, areaR.Width, descH);
+        MeitouPanelHelpers.DrawWarmWell(canvas, descCardR, 4f);
+        DrawRaceDescriptionCard(canvas, race, descCardR, s);
+    }
+
+    /// <summary>
     /// Draws the dark-iron Character Name input and optional multi-character switcher.
     /// </summary>
-    static void DrawIdentityCard(KitCanvas canvas, PlayerInterface player, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
+    static void DrawIdentityCard(KitCanvas canvas, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
         CharacterDraft? draft, bool isAnimal, UiRect cardR, float s)
     {
         float p = 8f * s;
-        float boxW = cardR.Width - p * 2f;
-        var nameR = new UiRect(cardR.X + p, cardR.Y + p, boxW, 32f * s);
+        float boxH = 32f * s;
+        bool drawable = !isAnimal && draft is not null;
+        float boxW = cardR.Width - p * 2f - (drawable ? boxH + 6f * s : 0f);
+        var nameR = new UiRect(cardR.X + p, cardR.Y + p, boxW, boxH);
         string currentName = isAnimal ? panel.AnimalName(session, session.Current) : draft?.Name ?? "";
         string updated = MeitouPanelHelpers.DrawSearchBox(canvas, KitMotion.Id(0x7E01u), KitMotion.Id(0x7E02u),
             nameR, currentName, Loc.Tr("Name"), s, showSearchIcon: false);
@@ -312,30 +375,89 @@ internal sealed class MeitouCharacterEditor
             else if (draft is not null) draft.Name = updated;
         }
 
-        if (session.Characters.Count > 1)
+        if (drawable)
         {
-            float rowY = nameR.Y + nameR.Height + 6f * s;
-            float rowH = 26f * s;
-            float btnSz = 26f * s;
-            var labelR = new UiRect(cardR.X + p, rowY, 108f * s, rowH);
-            float squadPx = 11.5f * s;
-            canvas.Renderer.DrawText(Loc.Tr("Squad"), labelR.X, rowY + (rowH - canvas.Renderer.LineHeight(squadPx)) * 0.5f,
-                squadPx, canvas.Tokens.BrassLight, 0.7f * s, uppercase: true);
-
-            float rightEdge = cardR.X + cardR.Width - p;
-            var rightBtn = new UiRect(rightEdge - btnSz, rowY, btnSz, rowH);
-            var countR = new UiRect(rightBtn.X - 58f * s, rowY, 54f * s, rowH);
-            var leftBtn = new UiRect(countR.X - btnSz - 4f * s, rowY, btnSz, rowH);
-
-            if (canvas.ForgedButton(KitMotion.Id(0x7E03u), leftBtn, "<", fontSize: 12f, uppercase: false))
-                panel.ChangeEditorCharacter(session, "CharLeftArrow");
-            canvas.DrawCenteredText($"{session.Index + 1} / {session.Characters.Count}", countR, 12.5f * s, canvas.Tokens.PaperLight);
-            if (canvas.ForgedButton(KitMotion.Id(0x7E04u), rightBtn, ">", fontSize: 12f, uppercase: false))
-                panel.ChangeEditorCharacter(session, "CharRightArrow");
+            var button = new UiRect(nameR.X + boxW + 6f * s, nameR.Y, boxH, boxH);
+            DrawNameButton(canvas, panel, session, draft!, button, s);
         }
 
-        _ = player;
+        if (session.Characters.Count > 1) DrawSquadSwitcher(canvas, panel, session, cardR, nameR, s);
     }
+
+    /// <summary>
+    /// Steps between squad members below the name field.
+    /// </summary>
+    static void DrawSquadSwitcher(KitCanvas canvas, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
+        UiRect cardR, UiRect nameR, float s)
+    {
+        float p = nameR.X - cardR.X;
+        float rowY = nameR.Y + nameR.Height + 6f * s;
+        float rowH = 26f * s;
+        float btnSz = 26f * s;
+        var labelR = new UiRect(cardR.X + p, rowY, 108f * s, rowH);
+        float squadPx = 11.5f * s;
+        canvas.Renderer.DrawText(Loc.Tr("Squad"), labelR.X, rowY + (rowH - canvas.Renderer.LineHeight(squadPx)) * 0.5f,
+            squadPx, canvas.Tokens.BrassLight, 0.7f * s, uppercase: true);
+
+        float rightEdge = cardR.X + cardR.Width - p;
+        var rightBtn = new UiRect(rightEdge - btnSz, rowY, btnSz, rowH);
+        var countR = new UiRect(rightBtn.X - 58f * s, rowY, 54f * s, rowH);
+        var leftBtn = new UiRect(countR.X - btnSz - 4f * s, rowY, btnSz, rowH);
+
+        if (canvas.ForgedButton(KitMotion.Id(0x7E03u), leftBtn, "<", fontSize: 12f, uppercase: false))
+            panel.ChangeEditorCharacter(session, "CharLeftArrow");
+        canvas.DrawCenteredText($"{session.Index + 1} / {session.Characters.Count}", countR, 12.5f * s, canvas.Tokens.PaperLight);
+        if (canvas.ForgedButton(KitMotion.Id(0x7E04u), rightBtn, ">", fontSize: 12f, uppercase: false))
+            panel.ChangeEditorCharacter(session, "CharRightArrow");
+    }
+
+    /// <summary>
+    /// A button beside the name input box. When selected, draws a new character name from the built-in name pool (<see cref="EditorNames"/>).
+    /// </summary>
+    static void DrawNameButton(KitCanvas canvas, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session, CharacterDraft draft,
+        UiRect r, float s)
+    {
+        var (clicked, _, _, drawR, ink) = canvas.ForgedButtonFrame(KitMotion.Id(0x7E05u), r, tooltip: Loc.Tr("New name"));
+        DrawRetry(canvas, drawR, ink, s);
+
+        if (!clicked || panel.EditorData is not { } data) return;
+
+        // A name being typed is dropped, so the box shows the drawn one.
+        if (canvas.Input.EditingId == KitMotion.Id(0x7E01u)) canvas.Input.CancelEdit();
+        panel.Names.Draw(draft, data.InstallRoot, session.Seed++);
+    }
+
+    /// <summary>
+    /// A retry glyph centred in <paramref name="r"/>: a circular arrow turning clockwise, open at the top right where its head points.
+    /// </summary>
+    static void DrawRetry(KitCanvas canvas, UiRect r, Vector4 ink, float s)
+    {
+        var centre = new Vector2(r.X + r.Width * 0.5f, r.Y + r.Height * 0.5f);
+        float radius = 6f * s;
+        float thickness = 1.6f * s;
+        const int segments = 16;
+        const float start = 0.6f;
+        const float end = 5.6f;
+
+        for (int i = 0; i < segments; i++)
+        {
+            float a0 = start + (end - start) * i / segments;
+            float a1 = start + (end - start) * (i + 1) / segments;
+            canvas.Renderer.Line(ArcPoint(centre, radius, a0), ArcPoint(centre, radius, a1), thickness, ink);
+        }
+
+        // arrow head
+        var radial = new Vector2(MathF.Cos(end), MathF.Sin(end));
+        var tangent = new Vector2(-radial.Y, radial.X);
+        var tip = ArcPoint(centre, radius, end);
+        float half = 3.2f * s;
+        canvas.Renderer.Triangle(tip + tangent * 3.6f * s, tip + radial * half, tip - radial * half, ink);
+    }
+
+    /// <summary>
+    /// The point at angle <paramref name="angle"/> (radians, clockwise on screen) on the circle round <paramref name="centre"/>.
+    /// </summary>
+    static Vector2 ArcPoint(Vector2 centre, float radius, float angle) => centre + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * radius;
 
     /// <summary>
     /// Draws the dark-iron Race, Subrace, and Gender card with optional creation-mode cycle arrows and Race/Subrace Grid Picker triggers.
@@ -789,11 +911,22 @@ internal sealed class MeitouCharacterEditor
     }
 
     /// <summary>
-    /// Draws the interactive Race / Subrace / Face / Hair / Beard / ModChoice Grid Picker dialog docked inside the right panel with live 3D
+    /// The right panel's controls area, under its tab row, where the Face / Hair / Beard / ModChoice Grid Picker docks.
+    /// </summary>
+    static UiRect RightPickerArea(UiRect rightPanelR, float s)
+    {
+        float pad = Pad * s;
+        float topY = rightPanelR.Y + pad + 34f * s + 8f * s;
+        float h = MathF.Max(260f * s, rightPanelR.Y + rightPanelR.Height - pad - topY);
+        return new UiRect(rightPanelR.X + pad, topY, rightPanelR.Width - pad * 2f, h);
+    }
+
+    /// <summary>
+    /// Draws the interactive Race / Subrace / Face / Hair / Beard / ModChoice Grid Picker dialog inside <paramref name="areaR"/> with live 3D
     /// portrait preview icons so the player can visually browse every style while watching the 3D character update live.
     /// </summary>
     void DrawGridPickerDialog(KitCanvas canvas, PlayerInterface player, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
-        CharacterDraft draft, UiRect rightPanelR, SampledTexture? portraitAtlas, int portraitAtlasW, int portraitAtlasH, float s)
+        CharacterDraft draft, UiRect areaR, SampledTexture? portraitAtlas, int portraitAtlasW, int portraitAtlasH, float s)
     {
         // A mod's row is made again when the look changes (a pick kept open with Shift): follow it, so its choices are the current ones.
         if (_gridPickerKind == GridPickerKind.Control && _gridPickerControl is { Row: not null } open)
@@ -814,9 +947,8 @@ internal sealed class MeitouCharacterEditor
 
         float ease = 1f - MathF.Pow(1f - _gridProgress, 3f);
         float pad = Pad * s;
-        float w = rightPanelR.Width - pad * 2f;
-        float topY = rightPanelR.Y + pad + 34f * s + 8f * s;
-        float maxH = MathF.Max(260f * s, rightPanelR.Y + rightPanelR.Height - pad - topY);
+        float w = areaR.Width;
+        float maxH = areaR.Height;
 
         bool showSearch = items.Count > 9;
         var ownAppearance = supports3dPreview
@@ -825,7 +957,8 @@ internal sealed class MeitouCharacterEditor
 
         var filtered = FilterGridItems(items, _gridSearch);
 
-        const int cols = 3;
+        // The race picker sits in the narrower left panel: two columns, so names and portraits stay readable.
+        int cols = RacePickerOpen ? 2 : 3;
         float cellH = supports3dPreview ? 156f * s : 42f * s;
         float cellGap = 6f * s;
         int rows = Math.Max(1, (filtered.Count + cols - 1) / cols);
@@ -835,12 +968,13 @@ internal sealed class MeitouCharacterEditor
         float tipH = 18f * s;
         float footerH = 32f * s;
         float chromeH = pad * 2f + headerH + 8f * s + searchH + 6f * s + tipH + 6f * s + footerH;
-        float desiredWellH = Math.Clamp(gridContentH + 8f * s, 140f * s, MathF.Max(140f * s, maxH - chromeH));
+        // The well shrinks below its usual minimum rather than run the dialog past its area (over the left panel's Tools and Confirm).
+        float minWellH = MathF.Min(140f * s, MathF.Max(60f * s, maxH - chromeH));
+        float desiredWellH = Math.Clamp(gridContentH + 8f * s, minWellH, MathF.Max(minWellH, maxH - chromeH));
         float totalH = chromeH + desiredWellH;
 
-        // Docked cleanly inside the right panel's controls area so the live 3D character stays 100% unobstructed.
-        float x = rightPanelR.X + pad;
-        float y = topY + (1f - ease) * 16f * s;
+        float x = areaR.X;
+        float y = areaR.Y + (1f - ease) * 16f * s;
         var dlgR = new UiRect(x, y, w, totalH);
         canvas.Input.RegisterOverlayHitArea(dlgR);
 

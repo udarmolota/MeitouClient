@@ -88,15 +88,15 @@ sealed class FurnitureUse(PlayerInterface player)
     }
 
     /// <summary>
-    /// The selected characters carrying someone.
+    /// The selected characters carrying someone, and the carriers of selected ones (<see cref="PlayerInterface.OrderTakers()"/>).
     /// </summary>
-    CharacterId[] Carriers() => [.. player.Selected().Where(c => !c.Carrying.IsNone).Select(c => c.Id)];
+    CharacterId[] Carriers() => [.. player.OrderTakers().Where(c => !c.Carrying.IsNone).Select(c => c.Id)];
 
     /// <summary>
     /// The selected characters carrying someone a cage takes: no animal. The original's cage rows give Put in (108) only when the carried
     /// character's animal test (vfunc <c>0x248</c>) is null, and no row at all for a carried animal (<c>FUN_1407a6bc0</c>, <b>Verified</b>; #1048).
     /// </summary>
-    CharacterId[] CageCarriers() => [.. player.Selected().Where(c => !c.Carrying.IsNone && !CarriesAnimal(c)).Select(c => c.Id)];
+    CharacterId[] CageCarriers() => [.. player.OrderTakers().Where(c => !c.Carrying.IsNone && !CarriesAnimal(c)).Select(c => c.Id)];
 
     /// <summary>
     /// Whether the one <paramref name="carrier"/> carries is an animal.
@@ -147,7 +147,7 @@ sealed class FurnitureUse(PlayerInterface player)
         var carriers = Carriers();
         var verbs = new List<(string Caption, Action Give)>
         {
-            player.Selected().LastOrDefault() is { } lead && !lead.Carrying.IsNone
+            player.OrderTakers().LastOrDefault() is { } lead && !lead.Carrying.IsNone
                 ? ("Put in Bed", () => PutIn(bed, carriers))
                 : ("Sleep", () => SleepIn(bed)),
         };
@@ -483,7 +483,7 @@ sealed class FurnitureUse(PlayerInterface player)
     /// <summary>
     /// The door whose leaf's collision the ray meets nearest, where the leaf has slid to, if any and not hidden behind another wall; locked or not
     /// (the original's pick hits a door's collision, group 5, docs/game/ui-input.md "Building picking and selection"). One without collision cannot
-    /// be picked. A broken door counts only when it is the player's (it takes the repair order).
+    /// be picked. A broken door counts when the viewer's faction may repair it (its own, or a permanent ally's or coalition mate's in multiplayer).
     /// </summary>
     internal (DoorPick Door, bool Locked)? PickDoor(Vector2 pixel) => PickDoorAt(pixel)?.Pick;
 
@@ -503,7 +503,7 @@ sealed class FurnitureUse(PlayerInterface player)
             // A door missing from the published table is closed and unlocked. The leaf is where it has slid to (linear in the open amount: exact at
             // closed and open).
             var state = snapshot.Doors.GetValueOrDefault((door.Building, door.Door));
-            if (state.Broken && door.Owner != player.Viewer.Faction) continue;
+            if (state.Broken && !DiplomacySection.CanRepair(snapshot, door.Owner)) continue;
 
             var mesh = shapeOf(door.HostRecord, door.Door);
             if (mesh.Count == 0) continue;
@@ -564,7 +564,7 @@ sealed class FurnitureUse(PlayerInterface player)
     {
         if (player.SelectedIds().Count == 0 || PickDoor(p) is not { } pick) return false;
 
-        if (!player.InventoryWindows.PressShift && pick.Locked && pick.Door.Owner != player.Viewer.Faction
+        if (!player.InventoryWindows.PressShift && pick.Locked && !DoorBroken(pick.Door) && pick.Door.Owner != player.Viewer.Faction
             && player.ContextMenuWindow.Menu(Loc.Tr("Door"), p, player.ContextMenuWindow.DoorVerbs(pick)) is { } now)
         {
             player.ContextMenuWindow.OpenMenu = now;
@@ -904,18 +904,36 @@ sealed class FurnitureUse(PlayerInterface player)
     }
 
     /// <summary>
-    /// A rock as a selected building: its site is the natural site, so the machine window shows its output once it has been mined.
+    /// The site id for <paramref name="rock"/>: the existing zone-saved building's id when one already stands at the same spot (an original Kenshi
+    /// save's foliage building), else the natural rock id.
     /// </summary>
-    internal BuildingSelection.SelectedBuilding RockBuilding(ResourceNode rock) =>
-        new(player.Build.Services?.ShownName(rock.Record) ?? rock.Record, null, null, null, ProductionSystem.NaturalId(rock.Record, rock.Position),
-            ProductionSystem.NaturalId(rock.Record, rock.Position), rock.Position, null, Record: rock.Record);
+    string RockSiteId(ResourceNode rock)
+    {
+        foreach (var site in player.Session.CurrentSnapshot.Buildings)
+        {
+            if (site.Complete && !site.Destroyed
+                && ProductionSystem.MatchesRock(rock.Record, rock.Position, site.Record, site.Position))
+                return site.Id;
+        }
+        return ProductionSystem.NaturalId(rock.Record, rock.Position);
+    }
+
+    /// <summary>
+    /// A rock as a selected building: its site is the canonical rock site, so the machine window shows its output once it has been mined.
+    /// </summary>
+    internal BuildingSelection.SelectedBuilding RockBuilding(ResourceNode rock)
+    {
+        string site = RockSiteId(rock);
+        return new(player.Build.Services?.ShownName(rock.Record) ?? rock.Record, null, null, null, site,
+            site, rock.Position, null, Record: rock.Record);
+    }
 
     /// <summary>
     /// <paramref name="selection"/> mines <paramref name="rock"/>: an operate order, or with <paramref name="asJob"/> the operating job.
     /// </summary>
     void MineRock(IReadOnlyList<CharacterId> selection, ResourceNode rock, bool asJob, bool clicked = false)
     {
-        string site = ProductionSystem.NaturalId(rock.Record, rock.Position);
+        string site = RockSiteId(rock);
         if (asJob)
             player.Say(new AddJob(selection, TaskType.OperateMachinery, site) { Tick = player.Session.CommandTick });
         else player.Say(new OperateOrder(selection, site) { Tick = player.Session.CommandTick, Clicked = clicked });
@@ -973,7 +991,7 @@ sealed class FurnitureUse(PlayerInterface player)
             ("Mine", () => MineRock(selection, rock, false)),
             ("Add to jobs", () => MineRock(selection, rock, true)),
         };
-        string site = ProductionSystem.NaturalId(rock.Record, rock.Position);
+        string site = RockSiteId(rock);
         if (player.Production.Machine(site) is not null) verbs.Add(("Loot", () => LootRock(site, rock)));
         return verbs;
     }

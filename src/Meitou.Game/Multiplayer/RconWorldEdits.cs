@@ -45,6 +45,12 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         ("speed", "speed <pause|0.25-10|auto>", "hold the game speed over every vote and the empty-server pause; auto gives it back"),
         ("towns", "towns [text]", "list towns and outposts (no nest markers), or those whose name holds the text: number, name, owner, position"),
         ("property", "property <outpost number|name|building id> <player>", "give an outpost, house or building to a player's faction"),
+        ("reclaim", "reclaim <house id> | --player <player|clan> [town] [--list]",
+            "reclaim town houses for their towns by eminent domain: the town pays the holder after the server's notice; --list only lists them"),
+        ("ruin", "ruin <house id>", "make a town house no player holds a ruin again (reclaim it first)"),
+        ("respawnvendor", "respawnvendor <town>|--all [--squads]",
+            "town shops without their vendor get the new one now instead of after a day (vendorRespawn); a wiped shop at the town's next load; "
+            + "--all: every town; --squads: also rebuild missing NPC shop squads"),
         ("build", "build \"<building>\" <x> <z> --player <p> [--yaw <deg>]", "place a finished building owned by a player's faction"),
         ("unbuild", "unbuild <building id>", "remove a player-built building and what is mounted in it, without refund"),
         ("restartclan", "restartclan <player>", "restart a player in a new clan; a clan they were alone in dies and is dissolved"),
@@ -82,6 +88,9 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         "damagemult" => DamageMultiplier(world, args),
         "towns" => Towns(world, data, args),
         "property" => Property(world, data, args),
+        "reclaim" => Reclaim(world, data, args),
+        "ruin" => Ruin(world, args),
+        "respawnvendor" => RespawnVendor(world, data, args),
         "build" => Build(world, data, args),
         "unbuild" => Unbuild(world, args),
         "restartclan" => RestartClan(world, args),
@@ -395,6 +404,150 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         if (PropertyTransfers.OperatorGive(world, data, args[0], seat.Faction.Index, out error) is not { } name) return $"error: {error}";
 
         return $"{name} now belongs to {seat.Name}'s faction";
+    }
+
+    /// <summary>
+    /// The <c>reclaim</c> command (<see cref="HouseReclaims.OperatorReclaim"/>): one house by its building id, or every house a player's or clan's
+    /// faction holds in towns no human faction owns, in one town when one is named.
+    /// </summary>
+    static string Reclaim(World world, PopulationData data, List<string> args)
+    {
+        if (!RconTargets.TakeOption(args, "--player", out string? player, out string error)) return $"error: {error}";
+
+        bool list = RconTargets.TakeFlag(args, "--list");
+        if (player is null) return args.Count == 1 && !list ? ReclaimOne(world, data, args[0]) : Usage("reclaim");
+        if (!RconTargets.Faction(world, data, player, out var faction, out error)) return $"error: {error}";
+        if (!HousesIn(world, data, faction, args, out var houses, out error)) return $"error: {error}";
+        if (houses.Count == 0) return "no houses to reclaim";
+
+        return list ? HouseLines(houses) : ReclaimAll(world, data, houses);
+    }
+
+    /// <summary>
+    /// Reclaims the one house <paramref name="building"/>.
+    /// </summary>
+    static string ReclaimOne(World world, PopulationData data, string building)
+    {
+        if (world.Players.Reclaims.OperatorReclaim(world, data, building, out string error) is not var (name, cost)) return $"error: {error}";
+
+        return string.Create(CultureInfo.InvariantCulture, $"reclaiming {name} in {world.ReclaimNoticeHours:0.#} game hours, paying c.{cost}");
+    }
+
+    /// <summary>
+    /// The houses of <paramref name="faction"/> an operator may reclaim, only those of the town the rest of <paramref name="args"/> names when it
+    /// names one.
+    /// </summary>
+    static bool HousesIn(World world, PopulationData data, PlayerFaction faction, List<string> args,
+        out List<(string Building, string Name, long Cost)> houses, out string error)
+    {
+        houses = world.Players.Reclaims.OperatorReclaimable(world, data, faction.Index);
+        error = "";
+        if (args.Count == 0) return true;
+
+        if (PlacedTown(world, data, args, out error) is not { } town) return false;
+
+        houses.RemoveAll(h => world.Fixtures.TownSiteOf(world, h.Building) != town.Index);
+        return true;
+    }
+
+    /// <summary>
+    /// One line per house: its id, name and compensation.
+    /// </summary>
+    static string HouseLines(List<(string Building, string Name, long Cost)> houses)
+    {
+        var sb = new StringBuilder();
+        foreach (var (building, name, cost) in houses) sb.AppendLine(CultureInfo.InvariantCulture, $"{building}  {name}  c.{cost}");
+
+        sb.Append(CultureInfo.InvariantCulture, $"{houses.Count} houses, c.{houses.Sum(h => h.Cost)} in all");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Reclaims every house of <paramref name="houses"/>, one line each.
+    /// </summary>
+    static string ReclaimAll(World world, PopulationData data, List<(string Building, string Name, long Cost)> houses)
+    {
+        var sb = new StringBuilder();
+        foreach (var (building, _, _) in houses) sb.AppendLine(ReclaimOne(world, data, building));
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// The <c>ruin</c> command (<see cref="Simulation.Locks.FixtureRegistry.OperatorRuin"/>).
+    /// </summary>
+    static string Ruin(World world, List<string> args)
+    {
+        if (args.Count != 1) return Usage("ruin");
+
+        string building = args[0];
+        string? error = null;
+        world.RunOperatorStep(() => error = world.Fixtures.OperatorRuin(world, building));
+        return error is null ? $"{world.Fixtures.PropertyName(building) ?? building} is a ruin" : $"error: {error}";
+    }
+
+    /// <summary>
+    /// The <c>respawnvendor</c> command (<see cref="PopulationSystem.HastenVendors"/>): one line per shop of the town that was without its vendor;
+    /// with <c>--all</c> of every placed town (<see cref="RespawnAllVendors"/>).
+    /// </summary>
+    static string RespawnVendor(World world, PopulationData data, List<string> args)
+    {
+        bool all = RconTargets.TakeFlag(args, "--all");
+        bool squads = RconTargets.TakeFlag(args, "--squads");
+        if (all != (args.Count == 0)) return Usage("respawnvendor");
+        if (!world.VendorRespawn) return "error: vendor respawn is off on this server (vendorRespawn)";
+        if (world.SystemOf<PopulationSystem>() is not { } population) return "error: the world has no population";
+        if (all) return RespawnAllVendors(world, data, population, squads);
+        if (PlacedTown(world, data, args, out string error) is not { } town) return $"error: {error}";
+
+        var sb = new StringBuilder();
+        AppendRespawnedVendors(sb, world, data, population, town, squads, townNamed: false);
+        return sb.Length == 0 ? $"no eligible vendor respawns in {town.Town.Name}" : sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// <c>respawnvendor --all</c>: every placed town the <c>towns</c> list names (<see cref="TownReport.Entries"/>), each shop's line led by its
+    /// town's name.
+    /// </summary>
+    static string RespawnAllVendors(World world, PopulationData data, PopulationSystem population, bool squads)
+    {
+        var sb = new StringBuilder();
+        foreach (var entry in TownReport.Entries(world, data))
+        {
+            if (entry.Placed is { } town) AppendRespawnedVendors(sb, world, data, population, town, squads, townNamed: true);
+        }
+
+        return sb.Length == 0 ? "no eligible vendor respawns in any town" : sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Cuts short the wait of each shop of <paramref name="town"/> without its vendor and adds its line: the shop squad's name and whether its
+    /// vendor came now, after the town's name when <paramref name="townNamed"/>.
+    /// </summary>
+    static void AppendRespawnedVendors(StringBuilder sb, World world, PopulationData data, PopulationSystem population,
+        TownSite town, bool squads, bool townNamed)
+    {
+        List<(string TemplateId, bool Now, bool Squad)> shops = [];
+        world.RunOperatorStep(() => shops = population.HastenVendors(world, town.Index, squads));
+
+        foreach (var (template, now, squad) in shops)
+        {
+            string name = data.Db.Find(template)?.Name ?? template;
+            if (townNamed) name = $"{town.Town.Name}, {name}";
+            string subject = squad ? "shop squad" : "vendor";
+            sb.AppendLine(now ? $"{name}: new {subject} now" : $"{name}: {subject} queued for {town.Town.Name}'s next load");
+        }
+    }
+
+    /// <summary>
+    /// The placed town <paramref name="args"/> name (<see cref="TownReport.Find"/>); null, with the error, when none matches.
+    /// </summary>
+    static TownSite? PlacedTown(World world, PopulationData data, List<string> args, out string error)
+    {
+        string typed = string.Join(' ', args);
+        var town = TownReport.Find(world, data, typed, out _)?.Placed;
+        error = town is null ? $"no placed town matches '{typed}'" : "";
+        return town;
     }
 
     /// <summary>

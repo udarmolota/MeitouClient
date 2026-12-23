@@ -28,8 +28,8 @@ against the running game; the signs and rates come from reading the code.
   little above the ground; no ceiling was found in its update (**Observed**; a debug-style mode, not the normal camera), but it moves the
   pivot node, so the [leash](#leash) holds it too (**Observed** by code, not tried in the game). It reads the
   mouse movement always (the pointer is pinned), the wheel scales its speed, and the rotate keys roll it.
-- The game's `view distance` setting (5000 in the install's `settings.cfg`, slider given 1500 to 12000) sets the far distance and
-  the haze (D = view distance × 10), not the camera.
+- The game's `view distance` setting (the player's `settings.cfg`, 5000 when missing, slider given 1500 to 12000) sets the far distance and the
+  haze (D = view distance × 10), not the camera.
 
 ## Lens
 
@@ -96,7 +96,8 @@ not the game speed, so the camera works while the game is paused. Several inputs
   **Verified** data value) straight down with mask `0x4000` (group 14: map features, walkable foliage) raises it. The eye's ground is
   the terrain raised by a second `0x4000` ray from the same start, 100 above the pivot, not the eye (**Observed**, decompile reading);
   its building ray (`0x200`.., from 1000 above the eye) can only lower it, gated by `FUN_1409b6d00`.
-  The water surface (a node at the sea height) is the lowest ground of both. The pivot's
+  The water surface (a node at the sea height) is the lowest ground of both (Meitou's Underwater view switch lets the free and photo
+  cameras go down to the seabed, [render-water](../render-water.md)). The pivot's
   goal is its height after coming down to the ground under the eye if that is lower (never below the ground at the pivot), then
   **raised by the shortfall until the eye is `min(0.2 · boom, 20) + 10` above the ground under it**: the pivot rises, the view
   direction is not touched. The pivot then closes on its goal: a gap of 0.1 or less at once, else at **10 × the gap per second**, the
@@ -195,8 +196,9 @@ overshoots by up to one step); the eye is never left below the clearance by the 
 follows the character; the host draws the character's smoothed position + 10 as the target and then lifts it until the eye clears the
 ground by the same clearance, as it does for the squad tour's arcs, [viewer.md](../viewer.md#squad-tour)); rotating pins the pointer as the game does (put back after every move, no
 marker drawn); `mouse_rotate` is the middle button or Ctrl (Ctrl+right click is also Meitou's carry binding); the free camera keeps its own
-engine feel (the mouse turns the view without a button held, the pointer pinned; photo mode keeps the drag; look turns ease in and out with `CameraSettings.Smoothing`; its Q/E turn the view left/right as named, not as the strategy camera's; base speed is fixed at `CameraSettings.FreeSpeed` rather than height-scaled, and each wheel notch scales it by 2^(1/4), 1/16 to
-16 times, so scrolling back always reaches 100%; a label shows the speed for 3 s after a change; Shift does not boost it). The sea height clamps the camera's ground
+engine feel (the mouse turns the view without a button held, the pointer pinned; photo mode keeps the drag; look turns ease in and out with `CameraSettings.Smoothing`; its Q/E turn the view left/right as named, not as the strategy camera's; base speed is fixed at `CameraSettings.FreeSpeed`).
+The wheel doubles speed every four notches from 1/16× up to 1000%, then every two notches up to 5000%. Scrolling back retraces the same steps.
+The label shows the wheel setting for 3 s after a change. Holding either Shift doubles flight speed on top of that setting (up to 10000%). The sea height clamps the camera's ground
 (**Observed**: the water node's height is the water height, 100). The settings above are constants of `CameraSettings`, not read
 from `settings.cfg`; `.`/`,` are no longer the time-step keys (they tilt, as in the game).
 **Follow camera offset** (Meitou, optional: Advanced → Follow camera offset, `UserConfig.FollowCameraOffset`, default off; the game has none;

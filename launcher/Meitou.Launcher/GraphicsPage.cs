@@ -72,15 +72,21 @@ public sealed partial class MainWindow
     readonly Dictionary<string, List<SettingDescription>> _featureMembers = [];
 
     /// <summary>
+    /// Where the version Play starts keeps its <c>settings-schema.json</c> (beside its executable, which may lack it); null with none installed.
+    /// </summary>
+    string? PlaySchemaPath() => PlayVersion is { } version && Releases.FindGame(Releases.VersionDirectory(version)) is { } exe
+        ? Path.Combine(Path.GetDirectoryName(exe)!, SettingsSchema.FileName)
+        : null;
+
+    /// <summary>
     /// The schema of the version Play starts, and why there is none.
     /// </summary>
     (SettingsSchema? Schema, string? Problem) PlaySchema()
     {
         if (PlayVersion is not { } version)
             return (null, "Install a version first (Versions): its settings are shown here.");
-        if (Releases.FindGame(Releases.VersionDirectory(version)) is not { } exe)
+        if (PlaySchemaPath() is not { } path)
             return (null, $"Meitou {version} is not installed any more.");
-        var path = Path.Combine(Path.GetDirectoryName(exe)!, SettingsSchema.FileName);
         if (SettingsSchema.Read(path) is { } schema) return (schema, null);
         return (null, File.Exists(path)
             ? $"Meitou {version} describes its settings in a newer way than this launcher reads: update the launcher (Settings)."
@@ -110,7 +116,7 @@ public sealed partial class MainWindow
         string? locked = Locked(schema);
         ShowGraphicsNotes(locked);
         var rows = GraphicsRows(schema, locked);
-        ShowGraphicsFooter(locked);
+        ShowGraphicsFooter(locked, OlderLayout(schema));
         GraphicsPanel.Children.Add(rows);
         LauncherText.TranslateTree(GraphicsPanel, _originalUiText);
         LauncherText.TranslateTree(GraphicsFooter, _originalUiText);
@@ -222,9 +228,10 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The footer: Reset graphics, every graphics setting back to the game's defaults (off while <paramref name="locked"/>).
+    /// The footer: Reset graphics, every graphics setting back to the game's defaults (off while <paramref name="locked"/>, except when locked
+    /// only for an older layout so a player stuck behind a startup crash can still reset graphics to defaults).
     /// </summary>
-    void ShowGraphicsFooter(string? locked)
+    void ShowGraphicsFooter(string? locked, bool olderLayout)
     {
         var reset = new Button { Content = "Reset", HorizontalAlignment = HorizontalAlignment.Stretch };
         reset.Click += (_, _) =>
@@ -244,9 +251,14 @@ public sealed partial class MainWindow
             reset, 150);
         footer.BorderThickness = new(0);
         GraphicsFooter.Child = footer;
-        GraphicsFooter.IsEnabled = locked is null;
+        GraphicsFooter.IsEnabled = locked is null || olderLayout;
         GraphicsFooter.IsVisible = true;
     }
+
+    /// <summary>
+    /// Whether the settings file is readable and from an older layout than <paramref name="schema"/>.
+    /// </summary>
+    bool OlderLayout(SettingsSchema schema) => _game.Problem is null && _game.Version is { } w && w < schema.SettingsVersion;
 
     /// <summary>
     /// Why the file may not be changed for this schema (null: it may).

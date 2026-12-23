@@ -4,6 +4,7 @@ using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.Ui;
 using Meitou.Game.Building;
+using Meitou.Game.Host.Input;
 using Meitou.Game.Rendering.Ui;
 using Meitou.Game.Ui.Kit;
 using Meitou.Localisation;
@@ -75,6 +76,7 @@ internal sealed class MeitouBuildWindow
     static readonly ulong IdViewList = KitMotion.Id(0x7111u);
     static readonly ulong IdViewGrid = KitMotion.Id(0x7112u);
     static readonly ulong IdGizmoRotate = KitMotion.Id(0x7113u);
+    static readonly ulong IdRoadsToggle = KitMotion.Id(0x7114u);
 
     /// <summary>
     /// Modern sleek gizmo axis colours (normal, hovered/active, and subtle drop shadow).
@@ -244,11 +246,7 @@ internal sealed class MeitouBuildWindow
         _player = player;
         _gizmoVisible = false;
 
-        bool hardHidden = !player.UiVisible
-            || player.TitleOpen
-            || player.CharacterEditor.EditorOpen
-            || player.DialogueWindow.ConversationShown
-            || player.HideHudForSettings;
+        bool hardHidden = HudComposer.HardHidden(player);
         if (hardHidden || (!editPreview && visibility <= 0.001f))
         {
             if (_wasEditingSearch && canvas.Input.EditingId == IdSearchBox) canvas.Input.CancelEdit();
@@ -313,7 +311,8 @@ internal sealed class MeitouBuildWindow
         if (interactive)
         {
             canvas.Scale = ps;
-            bool pointerOverPlates = (selPlace.Visible && selectorR.Contains(canvas.Input.Pointer.X, canvas.Input.Pointer.Y))
+            bool pointerOverPlates = canvas.Input.BlockedByWindow
+                || (selPlace.Visible && selectorR.Contains(canvas.Input.Pointer.X, canvas.Input.Pointer.Y))
                 || (detPlace.Visible && activeBuilding is not null && detailsR.Contains(canvas.Input.Pointer.X, canvas.Input.Pointer.Y))
                 || (actPlace.Visible && actionsR.Contains(canvas.Input.Pointer.X, canvas.Input.Pointer.Y));
             canvas.Renderer.PushOpacity(visibility);
@@ -399,7 +398,7 @@ internal sealed class MeitouBuildWindow
     /// </summary>
     void DrawSelectorPlate(KitCanvas canvas, PlayerInterface player, UiRect r, float s, bool interactive)
     {
-        if (interactive) canvas.Input.RegisterOverlayHitArea(r);
+        if (interactive) canvas.Input.RegisterHitArea(r);
         canvas.Plate(r, canvas.Tokens.RadiusCard, tileOffset: new Vector2(-40f, -60f));
 
         float pad = 8f * s;
@@ -856,7 +855,7 @@ internal sealed class MeitouBuildWindow
     void DrawDetailsPlate(KitCanvas canvas, PlayerInterface player, BuildingBuildData building, UiRect r, float s, bool interactive)
     {
         var t = canvas.Tokens;
-        if (interactive) canvas.Input.RegisterOverlayHitArea(r);
+        if (interactive) canvas.Input.RegisterHitArea(r);
         canvas.Plate(r, canvas.Tokens.RadiusCard, tileOffset: new Vector2(-210f, -60f));
 
         float pad = 9f * s;
@@ -870,7 +869,11 @@ internal sealed class MeitouBuildWindow
         float titlePx = 15f * s;
         float headH = 22f * s;
         string shownName = ShownText.Record(building.Id, building.Name);
-        string fittedTitle = canvas.Renderer.FitText(shownName, innerW - stepperW - (hasVariants ? 6f * s : 0f), titlePx);
+        float titleWidth = innerW - stepperW - (hasVariants ? 6f * s : 0f);
+        string fittedTitle = canvas.Renderer.FitText(shownName, titleWidth, titlePx);
+        var titleRect = new UiRect(r.X + pad, y, titleWidth, headH);
+        if (fittedTitle != shownName && canvas.Input.Hovers(titleRect)) canvas.Input.SetTooltip(titleRect, shownName);
+
         canvas.Renderer.DrawText(fittedTitle, r.X + pad, y + (headH - canvas.Renderer.LineHeight(titlePx)) * 0.5f, titlePx, t.PaperLight);
 
         if (hasVariants && group is not null)
@@ -1015,7 +1018,7 @@ internal sealed class MeitouBuildWindow
     void DrawActionsPlate(KitCanvas canvas, PlayerInterface player, UiRect r, float s, bool interactive)
     {
         var t = canvas.Tokens;
-        if (interactive) canvas.Input.RegisterOverlayHitArea(r);
+        if (interactive) canvas.Input.RegisterHitArea(r);
         canvas.Plate(r, t.RadiusCard, tileOffset: new Vector2(-120f, -220f));
 
         float pad = 11f * s;
@@ -1032,15 +1035,28 @@ internal sealed class MeitouBuildWindow
 
         y += rowH + 7f * s;
 
-        // Row 2: Precision (slows movement only) + 1 mm Grid option (locks to 1 mm grid & enables grid overlay).
-        float halfW = (innerW - 8f * s) * 0.5f;
+        // Row 2: Precision (slows movement only), 1 mm Grid Snap, and world Roads overlay toggle.
+        float optGap = 6f * s;
+        float precW = 124f * s;
+        float gridW = 104f * s;
+        float roadsW = MathF.Max(40f * s, innerW - precW - gridW - optGap * 2f);
         bool precOn = gizmo.IsPrecision(player.SlowModifier);
-        if (DrawPrecisionToggle(canvas, new UiRect(x, y, halfW, rowH), precOn, s))
+        if (DrawPrecisionToggle(canvas, new UiRect(x, y, precW, rowH), precOn, s))
             gizmo.PrecisionToggled = !gizmo.PrecisionToggled;
 
         bool gridOn = gizmo.IsGridSnap;
-        if (DrawGridToggle(canvas, new UiRect(x + halfW + 8f * s, y, halfW, rowH), gridOn, s))
+        if (DrawGridToggle(canvas, new UiRect(x + precW + optGap, y, gridW, rowH), gridOn, s))
             gizmo.GridSnapToggled = !gizmo.GridSnapToggled;
+
+        if (DrawRoadsToggle(canvas, new UiRect(x + precW + gridW + optGap * 2f, y, roadsW, rowH), player.ShowWorldRoads, s))
+        {
+            player.ShowWorldRoads = !player.ShowWorldRoads;
+            if (player.HudComposer?.Config is { } cfg)
+            {
+                cfg.ShowWorldRoads = player.ShowWorldRoads;
+                cfg.Save();
+            }
+        }
 
         y += rowH + 8f * s;
 
@@ -1064,10 +1080,13 @@ internal sealed class MeitouBuildWindow
         float histW = (innerW - closeW - secGap * 2f) * 0.5f;
         bool canUndo = player.Build.CanUndo;
         bool canRedo = player.Build.CanRedo;
-        if (DrawShortcutButton(canvas, IdUndo, new UiRect(x, y, histW, secH), Loc.Tr("Undo"), "Ctrl+Z", !canUndo, Loc.Tr("Undo (Ctrl+Z)"), s))
+        if (DrawShortcutButton(canvas, IdUndo, new UiRect(x, y, histW, secH), Loc.Tr("Undo"), Binding.EditChord("Z"), !canUndo,
+            Loc.Tr("Undo (Ctrl+Z)"), s))
+        {
             player.Build.BuildUndo();
-        if (DrawShortcutButton(canvas, IdRedo, new UiRect(x + histW + secGap, y, histW, secH), Loc.Tr("Redo"), "Ctrl+Y", !canRedo,
-            Loc.Tr("Redo (Ctrl+Y)"), s))
+        }
+        if (DrawShortcutButton(canvas, IdRedo, new UiRect(x + histW + secGap, y, histW, secH), Loc.Tr("Redo"), Binding.EditChord("Y"),
+            !canRedo, Loc.Tr("Redo (Ctrl+Y)"), s))
         {
             player.Build.BuildRedo();
         }
@@ -1128,20 +1147,25 @@ internal sealed class MeitouBuildWindow
         var t = canvas.Tokens;
         canvas.Well(r, 5f);
 
+        int floor = player.Floor?.Get() ?? 0;
+        var (minFloor, maxFloor) = player.Floor?.Bounds() ?? (0, 0);
+        bool atMin = floor <= minFloor;
+        bool atMax = floor >= maxFloor;
+
         float btnW = 24f * s;
         var dnR = new UiRect(r.X + 3f * s, r.Y + 3f * s, btnW, r.Height - 6f * s);
         var upR = new UiRect(r.X + r.Width - btnW - 3f * s, r.Y + 3f * s, btnW, r.Height - 6f * s);
         var midR = new UiRect(dnR.X + dnR.Width + 2f * s, r.Y, upR.X - (dnR.X + dnR.Width) - 4f * s, r.Height);
 
-        if (canvas.ForgedButton(IdFloorDown, dnR, "-", fontSize: 12f)) player.Floor?.Step(-1);
-        if (canvas.ForgedButton(IdFloorUp, upR, "+", fontSize: 12f)) player.Floor?.Step(1);
+        if (canvas.ForgedButton(IdFloorDown, dnR, "-", disabled: atMin, fontSize: 12f, silent: true))
+            CommandDock.StepFloor(player, floor, minFloor, maxFloor, -1);
+        if (canvas.ForgedButton(IdFloorUp, upR, "+", disabled: atMax, fontSize: 12f, silent: true))
+            CommandDock.StepFloor(player, floor, minFloor, maxFloor, 1);
 
-        var (hov, _, clicked, _, rClicked) = canvas.Input.Interact(IdFloorLabel, midR, null, focusable: false);
-        int floor = player.Floor?.Get() ?? 0;
-        string floorText = canvas.Renderer.FitText(Loc.Tr("Floor {1}", floor), MathF.Max(12f * s, midR.Width - 4f * s), 12f * s);
-        canvas.DrawCenteredText(floorText, midR, 12f * s, hov ? t.PaperLight : t.Main);
-        if (clicked) player.Floor?.Step(1);
-        else if (rClicked) player.Floor?.Step(-1);
+        var (hov, _, clicked, _, rClicked) = canvas.Input.Interact(IdFloorLabel, midR, null, focusable: false, silent: true);
+        CommandDock.DrawFloorLabel(canvas, midR, floor, 12f * s, 4f * s, s, hov ? t.PaperLight : t.Main);
+        if (clicked) CommandDock.StepFloor(player, floor, minFloor, maxFloor, 1);
+        else if (rClicked) CommandDock.StepFloor(player, floor, minFloor, maxFloor, -1);
     }
 
     /// <summary>
@@ -1300,6 +1324,40 @@ internal sealed class MeitouBuildWindow
         float lblW = MathF.Max(10f, dotX - dotR - lblX - 4f * s);
         float px = 10.5f * s;
         string lbl = canvas.Renderer.FitText(Loc.Tr("Grid Snap"), lblW, px, uppercase: true);
+        canvas.Renderer.DrawText(lbl, lblX, drawR.Y + (drawR.Height - canvas.Renderer.LineHeight(px)) * 0.5f, px,
+            active || hovered ? t.PaperLight : textCol, letterSpacing: 0.3f * s, uppercase: true);
+        return clicked;
+    }
+
+    /// <summary>
+    /// Draws the world Roads overlay toggle button (shows world roads in build mode and normal view).
+    /// </summary>
+    static bool DrawRoadsToggle(KitCanvas canvas, UiRect r, bool active, float s)
+    {
+        var t = canvas.Tokens;
+        var (clicked, hovered, _, drawR, textCol) = canvas.ForgedButtonFrame(IdRoadsToggle, r, selected: active, danger: false, disabled: false,
+            tooltip: Loc.Tr("Show world roads"));
+
+        // Tiny perspective road glyph on the left.
+        float gx = drawR.X + 7f * s;
+        float gy = drawR.Y + (drawR.Height - 11f * s) * 0.5f;
+        float gs = 11f * s;
+        var rCol = active ? WorldMap.RoadColour : t.GreyedBright;
+        canvas.Renderer.Line(new Vector2(gx + 3f * s, gy), new Vector2(gx, gy + gs), 1.2f * s, rCol);
+        canvas.Renderer.Line(new Vector2(gx + gs - 3f * s, gy), new Vector2(gx + gs, gy + gs), 1.2f * s, rCol);
+        canvas.Renderer.Line(new Vector2(gx + gs * 0.5f, gy + 1.5f * s), new Vector2(gx + gs * 0.5f, gy + 4.5f * s), 1f * s, rCol);
+        canvas.Renderer.Line(new Vector2(gx + gs * 0.5f, gy + 7f * s), new Vector2(gx + gs * 0.5f, gy + 10f * s), 1f * s, rCol);
+
+        float dotR = 2.8f * s;
+        float dotX = drawR.X + drawR.Width - 9f * s;
+        float dotY = drawR.Y + drawR.Height * 0.5f;
+        canvas.Renderer.Rect(new UiRect(dotX - dotR, dotY - dotR, dotR * 2f, dotR * 2f),
+            active ? WorldMap.RoadColour : t.GreyedBright with { W = 0.40f }, dotR);
+
+        float lblX = gx + gs + 5f * s;
+        float lblW = MathF.Max(10f, dotX - dotR - lblX - 4f * s);
+        float px = 10.5f * s;
+        string lbl = canvas.Renderer.FitText(Loc.Tr("Roads"), lblW, px, uppercase: true);
         canvas.Renderer.DrawText(lbl, lblX, drawR.Y + (drawR.Height - canvas.Renderer.LineHeight(px)) * 0.5f, px,
             active || hovered ? t.PaperLight : textCol, letterSpacing: 0.3f * s, uppercase: true);
         return clicked;
@@ -1506,7 +1564,7 @@ internal sealed class MeitouBuildWindow
         if (screen.X < -width || screen.X > viewportW + width || screen.Y < -height || screen.Y > viewportH + height) return false;
 
         var rect = new UiRect(screen.X - width * 0.5f, screen.Y - height * 0.5f, width, height);
-        canvas.Input.RegisterOverlayHitArea(rect);
+        canvas.Input.RegisterHitArea(rect);
 
         var t = canvas.Tokens;
         var (hov, _, clicked, _, _) = pointerOverPlates
@@ -1969,24 +2027,15 @@ internal sealed class MeitouBuildWindow
     #region Icon & Drawing Helpers
 
     /// <summary>
-    /// Draws a building or furniture icon inside <paramref name="r"/> using <see cref="UiPainter.TryGetIconSampled"/>.
+    /// Draws a building or furniture icon inside <paramref name="r"/> using <see cref="MeitouPanelHelpers.TryDrawBuildingIcon"/>.
     /// </summary>
     static void DrawBuildingIcon(KitCanvas canvas, PlayerInterface player, BuildingBuildData building, UiRect r, float s)
     {
-        if (player.Build.Services is not { } host || player.UiTextures is not { } textures) return;
+        if (player.Build.Services is null || player.UiTextures is null) return;
+        if (MeitouPanelHelpers.TryDrawBuildingIcon(canvas, player, building.Id, r, radius: 4f * s)) return;
 
-        string? file = host.IconFile(building.Id);
-        string? rendered = file is null ? UiPainter.RenderedBuildingIconTexture(building.Id) : null;
-        if (textures.TryGetIconSampled(file, rendered) is { } tex)
-        {
-            var fit = FitAspect(r, tex.Width, tex.Height);
-            canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), Vector4.One, radius: 4f * s, flipV: tex.FlipV);
-        }
-        else
-        {
-            // Subtle recessed placeholder while async decode or offscreen render finishes.
-            canvas.Renderer.Rect(r, canvas.Tokens.WellFill, 4f * s, canvas.Tokens.PlateRimSoft, 0.8f * s);
-        }
+        // Subtle recessed placeholder while async decode or offscreen render finishes.
+        canvas.Renderer.Rect(r, canvas.Tokens.WellFill, 4f * s, canvas.Tokens.PlateRimSoft, 0.8f * s);
     }
 
     /// <summary>

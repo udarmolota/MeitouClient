@@ -10,7 +10,7 @@ public static class CombatTuning
     /// <summary>
     /// Seconds a fighter waits after its attack by how its last blow ended (<b>Verified</b>, FUN_14060a2f0, docs/game/combat.md "Pacing"): 0.6 after
     /// a hit, 0.3 blocked, 0.2 dodged; a swing that finds nobody in its attack zone keeps the 0.5 s deciding set (+0x148). A hit that finds no
-    /// reaction clip still cancels the swing and waits <see cref="InterruptPause"/>.
+    /// reaction clip writes <see cref="InterruptPause"/> (0.2 s, <c>calculateDeadTime(4)</c>) into <c>+0x148</c> without cancelling the swing.
     /// </summary>
     public const float HitPause = 0.6f, BlockedPause = 0.3f, DodgedPause = 0.2f, MissedPause = 0.5f, InterruptPause = 0.2f;
 
@@ -119,6 +119,13 @@ public static class CombatTuning
     /// <c>FUN_1404354d0</c>).
     /// </summary>
     public const float AimLeadSeconds = 1.2f;
+
+    /// <summary>
+    /// Where an attacker aims at a target with <paramref name="position"/> and <paramref name="velocity"/>: its position, led by
+    /// <see cref="AimLeadSeconds"/> while it is out of a fight (<paramref name="inCombat"/> false).
+    /// </summary>
+    internal static Vector3 Aim(Vector3 position, Vector3 velocity, bool inCombat) =>
+        inCombat ? position : position + velocity * AimLeadSeconds;
 
     /// <summary>
     /// A running fighter stops this much farther out (<b>Verified</b> literal, <c>CircleStateAI</c> FUN_1402b3180).

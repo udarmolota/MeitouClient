@@ -34,6 +34,10 @@ sealed class FormationInput(PlayerInterface player)
     /// The real time between frames, for the figures' shrink.
     /// </summary>
     readonly Stopwatch _clock = Stopwatch.StartNew();
+    /// <summary>
+    /// The press being followed is an attack move's (<see cref="MoveOrder.Attack"/>): its move or formation attacks on arrival.
+    /// </summary>
+    bool _attack;
 
     /// <summary>
     /// Whether a right press is being followed.
@@ -42,13 +46,16 @@ sealed class FormationInput(PlayerInterface player)
 
     /// <summary>
     /// A right press on open ground (nothing else took it): taken when Formation drag is on and at least two characters are selected, each squad of
-    /// them in its shape.
+    /// them in its shape; <paramref name="attack"/>: an attack move's.
     /// </summary>
-    public bool Press(Vector2 pixel, bool queued)
+    public bool Press(Vector2 pixel, bool queued, bool attack)
     {
         if (!player.FormationDrag || player.InstantMove) return false;
 
-        return _drag.PressSquads(pixel, queued, Squads(player.SelectedIds(), player.Session.CurrentSnapshot, player.SquadFormations));
+        _attack = attack;
+        var takers = player.OrderTakers().Select(c => c.Id).ToArray();
+
+        return _drag.PressSquads(pixel, queued, Squads(takers, player.Session.CurrentSnapshot, player.SquadFormations));
     }
 
     /// <summary>
@@ -103,13 +110,13 @@ sealed class FormationInput(PlayerInterface player)
                 break;
             case FormationStepKind.Move:
                 _markers.Clear();
-                player.Move(step.Target, step.Queued);
-                player.MoveMarker.PlaceMarker(step.Target);
+                player.Move(step.Target, step.Queued, _attack);
+                player.MoveMarker.PlaceMarker(step.Target, _attack);
                 break;
             case FormationStepKind.Formation:
                 _markers.Show([.. step.Places.Select(p => OnGround(p.Place))], step.Facing, step.Radii, step.Facings);
                 _markers.Fade();
-                player.Say(Order(step, player.Session.CommandTick));
+                player.Say(Order(step, player.Session.CommandTick) with { Attack = _attack });
                 foreach (var (squad, gap) in Spacing(step, SquadOf(player.Session.CurrentSnapshot)))
                     player.Say(new SquadShapeCommand(squad, Gap: gap) { Tick = player.Session.CommandTick });
                 break;

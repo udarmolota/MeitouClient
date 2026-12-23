@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using Meitou.Data.Characters;
+using Meitou.Data.World;
 using Meitou.Game.Editor;
 using Meitou.Game.Host.Photo;
 using Meitou.Game.Rendering.Characters;
@@ -8,6 +9,7 @@ using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Overlays;
 using Meitou.Game.Ui;
 using Meitou.Simulation;
+using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Session;
 
@@ -44,17 +46,180 @@ sealed class CharacterFeed(GameHost host)
     }
 
     /// <summary>
-    /// Where a character is drawn: between the last two snapshots, by the simulation's alpha (a carried body on its carrier's left shoulder).
+    /// Drops all per-world snapshot index, floating buoyancy and carrier motion state when a new world replaces the current one.
+    /// </summary>
+    internal void ResetWorld()
+    {
+        IndexedFor = null;
+        PreviousById.Clear();
+        _bobs.Clear();
+        Motions.Clear();
+    }
+
+    /// <summary>
+    /// The game seconds between the previous snapshot and the current one, which a looping clip's time is carried across
+    /// (<see cref="CharacterPoseBlending.LayerTime"/>): a tick in a world of its own, a send's ticks on a replica (docs/replication.md "Transport
+    /// and fan-out"), none while the world stands.
+    /// </summary>
+    float SnapshotSeconds()
+    {
+        long ticks = host.Session.CurrentSnapshot.Tick - host.Session.PreviousSnapshot.Tick;
+
+        return (float)(Math.Max(0, ticks) / SimulationClock.TickRate);
+    }
+
+    /// <summary>
+    /// The visual start-of-walk offset for <paramref name="c"/> while it stands free on its feet; zero while down, carried or in bed.
+    /// </summary>
+    Vector3 VisualOffset(CharacterSnapshot c) =>
+        !c.Down && c.CarriedBy.IsNone && !c.InBed ? host.Session.VisualOffset(c.Id) : Vector3.Zero;
+
+    /// <summary>
+    /// Snapshot position used for draw reach and distant placement: <see cref="CharacterSnapshot.DrawnPose"/> when active (and not carried), else
+    /// <see cref="CharacterSnapshot.Position"/>.
+    /// </summary>
+    static Vector3 EffectivePosition(CharacterSnapshot c) =>
+        c.Carry is null && c.DrawnPose is { } pose ? pose.Position : c.Position;
+
+    /// <summary>
+    /// Where a character is drawn: between the last two snapshots, by the simulation's alpha (a carried body on its carrier's left shoulder, or at
+    /// its display-only <see cref="CharacterSnapshot.DrawnPose"/> when active).
     /// </summary>
     internal Vector3 DrawnPosition(CharacterSnapshot c)
     {
         IndexPrevious();
-        var at = PreviousById.TryGetValue(c.Id, out var before)
+        PreviousById.TryGetValue(c.Id, out var before);
+        if (c.Carry is null && c.DrawnPose is { } pose)
+            return before?.DrawnPose is { } prev ? Interp.Lerp(prev.Position, pose.Position, host.Session.SimulationAlpha) : pose.Position;
+
+        var at = before is not null && !CharacterPoseBlending.Reanchored(before, c)
             ? Interp.Lerp(before.Position, c.Position, host.Session.SimulationAlpha)
             : c.Position;
-        return at + (c.Carry is { } carry
+        at = Afloat(c, at).Position;
+        return at + VisualOffset(c) + (c.Carry is { } carry
             ? CharacterPoseBlending.MixCarry(before?.Carry, carry, host.Session.SimulationAlpha).World(Vector3.Zero, c.Yaw).Position
             : Vector3.Zero);
+    }
+
+    /// <summary>
+    /// The drawn motions of the mods' carriers this frame, which those on them are drawn with.
+    /// </summary>
+    internal readonly CarrierMotions Motions = new();
+
+    /// <summary>
+    /// Where a character interpolated to <paramref name="at"/> is drawn on what moves under it, and the turn it takes from it (null: none): on
+    /// a carrier a mod draws in motion, moved and turned with it (<see cref="CarrierMotions"/>); in the water, lifted by the open waves
+    /// (<see cref="WaveLift"/>).
+    /// </summary>
+    (Vector3 Position, Quaternion? Turn) Afloat(CharacterSnapshot c, Vector3 at)
+    {
+        if (Motions.Of(host.Session.CurrentSnapshot, c, at) is { } motion) return (motion.Moved(at), motion.Turn);
+
+        return (at with { Y = at.Y + WaveLift(c, at) }, null);
+    }
+
+    /// <summary>
+    /// A character's whole rotation (<paramref name="leaning"/>, null: its yaw alone) turned further by its carrier's motion.
+    /// </summary>
+    static Quaternion? Turned(Quaternion? leaning, float yaw, Quaternion? turn) =>
+        turn is { } by ? by * (leaning ?? Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw)) : leaning;
+
+    /// <summary>
+    /// How fast a floating body's height follows the surface (rad/s) and its damping ratio (near-critically damped so large waves don't overshoot
+    /// into mid-air or sink the body deep underwater); the substep ceiling, the maximum lag from the surface (units), the gap in the waves'
+    /// clock (game seconds) past which a body snaps to the surface at once, and the cap on tracked bodies.
+    /// </summary>
+    const float BobRate = 6.5f, BobDamping = 0.9f, BobStep = 0.02f, BobMaxLag = 2.5f, BobGap = 0.5f;
+    const int BobKept = 256;
+
+    /// <summary>
+    /// Each floating body's drawn lift, its rate (units/s) and the waves' clock it was taken at (<see cref="WaveLift"/>).
+    /// </summary>
+    readonly Dictionary<CharacterId, (float Lift, float Rate, double Seconds)> _bobs = [];
+
+    /// <summary>
+    /// How far the water's open waves lift <paramref name="c"/>'s body at <paramref name="at"/>: the surface's height there
+    /// (<see cref="Rendering.Water.WaterRenderer.WaveLift"/>) for one as deep in the water as a swimmer is drawn, none down to waist-deep. A
+    /// downed body or a ragdoll is not lowered into the water (it lies at the water's level and floats by its bones): it takes the depth of
+    /// the water under it instead. The body has its inertia: it follows the surface as a damped spring (<see cref="BobRate"/>) on the waves'
+    /// clock, so it lags a wave slightly without taking the short chop; asked again in the same frame it answers the same.
+    /// Drawing only: the simulation's water is flat.
+    /// </summary>
+    float WaveLift(CharacterSnapshot c, Vector3 at)
+    {
+        float surface = SurfaceLift(c, at, out var water);
+        if (water is null || (surface == 0 && !_bobs.ContainsKey(c.Id))) return surface;
+
+        double now = water.WaveSeconds;
+        bool known = _bobs.TryGetValue(c.Id, out var bob);
+        float elapsed = (float)(now - bob.Seconds);
+        if (known && elapsed == 0) return bob.Lift;
+
+        bob = known && elapsed > 0 && elapsed <= BobGap ? Bobbed(bob, surface, elapsed) : (surface, 0, now);
+        bob.Seconds = now;
+        if (surface == 0 && MathF.Abs(bob.Lift) < 0.05f && MathF.Abs(bob.Rate) < 0.5f)
+        {
+            _bobs.Remove(c.Id);
+            return 0;
+        }
+
+        if (!known && _bobs.Count >= BobKept) ForgetBobs(now);
+        _bobs[c.Id] = bob;
+        return bob.Lift;
+    }
+
+    /// <summary>
+    /// A body's lift and rate after <paramref name="elapsed"/> seconds of following <paramref name="surface"/> (substepped semi-implicit Euler,
+    /// bounded within <see cref="BobMaxLag"/> of the surface so steep storm waves never dunk the swimmer deep under or launch them into the air).
+    /// </summary>
+    static (float Lift, float Rate, double Seconds) Bobbed((float Lift, float Rate, double Seconds) bob, float surface, float elapsed)
+    {
+        float lift = bob.Lift, rate = bob.Rate;
+        for (float left = elapsed; left > 0;)
+        {
+            float dt = MathF.Min(left, BobStep);
+            rate += (BobRate * BobRate * (surface - lift) - 2 * BobDamping * BobRate * rate) * dt;
+            lift += rate * dt;
+            left -= dt;
+        }
+
+        float lag = lift - surface;
+        if (MathF.Abs(lag) > BobMaxLag)
+        {
+            lift = surface + MathF.CopySign(BobMaxLag, lag);
+            if (rate * lag > 0) rate = 0;
+        }
+
+        return (lift, rate, bob.Seconds);
+    }
+
+    /// <summary>
+    /// Drops the bodies not asked for within <see cref="BobGap"/> of <paramref name="now"/> (gone, or out of the water).
+    /// </summary>
+    void ForgetBobs(double now)
+    {
+        foreach (var (id, bob) in _bobs)
+        {
+            if (Math.Abs(now - bob.Seconds) > BobGap) _bobs.Remove(id);
+        }
+    }
+
+    /// <summary>
+    /// The surface's lift at <paramref name="at"/> for <paramref name="c"/> (see <see cref="WaveLift"/>), without the body's inertia;
+    /// <paramref name="water"/> is null with no water drawn.
+    /// </summary>
+    float SurfaceLift(CharacterSnapshot c, Vector3 at, out Rendering.Water.WaterRenderer? water)
+    {
+        water = host.Gpu?.Water;
+        if (water is null || host.SimWalkability is not { } ground) return 0;
+
+        bool adrift = c.Down || c.Ragdoll is not null;
+        float under = WorldWater.Height - at.Y;
+        if (adrift ? under < -Speed.WaterSlack : under <= Speed.WaistWaterDepth) return 0;
+
+        float bed = ground.TerrainHeight(at.X, at.Z), deep = adrift ? WorldWater.Height - bed : under;
+        float share = Math.Clamp((deep - Speed.WaistWaterDepth) / (Speed.DeepWaterDepth - Speed.WaistWaterDepth), 0, 1);
+        return share > 0 ? water.WaveLift(at.X, at.Z, bed) * share : 0;
     }
 
     /// <summary>
@@ -105,6 +270,18 @@ sealed class CharacterFeed(GameHost host)
     }
 
     /// <summary>
+    /// How procedural full-body IK treats <paramref name="c"/>: disabled in beds, cages, carried/held/anchored states and the editor; root slope
+    /// alignment only while crawling or lying down; full leg and body IK otherwise.
+    /// </summary>
+    static CharacterIkMode IkModeOf(CharacterSnapshot c, CharacterAnchor? anchor, bool inEditor)
+    {
+        if (inEditor || c.InBed || c.Imprisoned || !c.CarriedBy.IsNone || c.Carry is not null || !c.HeldBy.IsNone || anchor is not null)
+            return CharacterIkMode.None;
+        if (c.Down || c.Asleep || c.StayingLow || c.Body is { Crawling: true }) return CharacterIkMode.GroundAlign;
+        return CharacterIkMode.Full;
+    }
+
+    /// <summary>
     /// The bone <paramref name="c"/> is drawn on (<see cref="CharacterInstance.Anchor"/>): a carried body's carrier's attach bone as the renderer
     /// poses it, so the body follows the drawn shoulder between the ticks (none when the simulation had no skeleton for the carrier); else the one a
     /// code mod gave it (<see cref="CharacterSnapshot.Anchor"/>). Null: none.
@@ -118,6 +295,7 @@ sealed class CharacterFeed(GameHost host)
                 : null;
         }
 
+        if (c.DrawnPose is not null) return null;
         if (c.Anchor is not { } anchor || anchor.Carrier == c.Id || anchor.Carrier.IsNone) return null;
 
         return new CharacterAnchor(DrawKey(anchor.Carrier), anchor.Bone, anchor.Offset, anchor.Rotation);
@@ -258,38 +436,18 @@ sealed class CharacterFeed(GameHost host)
         foreach (var c in current.Characters)
         {
             if (c.Appearance is null) continue;
-            var position = c.Position;
-            float yaw = CharacterPoseBlending.DrawnYaw(c);
-            CharacterSnapshot? before = null;
-            if (PreviousById.TryGetValue(c.Id, out var found))
-            {
-                before = found;
-                if (!CharacterPoseBlending.Reanchored(found, c))
-                {
-                    position = Interp.Lerp(found.Position, c.Position, alpha);
-                    yaw = Interp.LerpAngle(CharacterPoseBlending.DrawnYaw(found), CharacterPoseBlending.DrawnYaw(c), alpha);
-                }
-            }
-            Quaternion? rotation = null;
-            if (c.Carry is { } carry)
-            {
-                yaw = CarrierYaw(current, c, yaw, alpha);
-                (position, rotation) = CharacterPoseBlending.MixCarry(before?.Carry, carry, alpha).World(position, yaw);
-            }
-            else
-            {
-                rotation = CharacterPoseBlending.Leaning(c, yaw);
-            }
+            var (position, yaw, rotation, before) = DrawnPlace(current, c, alpha);
             var head = HeadPose(c, before, position, yaw, alpha);
             var poses = new CharacterPose[CharacterPoseBlending.DrawnLayerCount(before, c) + (head is null ? 0 : 1)];
-            CharacterPoseBlending.BlendLayers(before, c, alpha, poses);
+            CharacterPoseBlending.BlendLayers(before, c, alpha, poses, SnapshotSeconds());
             if (head is { } turned) poses[^1] = turned;
             var bones = CharacterPoseBlending.BlendRagdoll(before is null || CharacterPoseBlending.Reanchored(before, c) ? null : before.Ragdoll,
                 c.Ragdoll, alpha, ref CharacterPoseBlending.Slot(ref _ragdollsBySlot, c.Id.Slot),
                 ref CharacterPoseBlending.Slot(ref _spareRagdollsBySlot, c.Id.Slot));
             var look = HatLooks.WorldLook(c, out var hatless);
+            var anchor = AnchorOf(before, c, alpha);
             var instance = Drawn(c, look, position, yaw, poses, rotation, bones, host.Interiors.HiddenIndoors.Contains(c.Id), c.IsPlayer)
-                with { Anchor = AnchorOf(before, c, alpha) };
+                with { Anchor = anchor, Ik = IkModeOf(c, anchor, inEditor: false) };
             list.Add(instance);
             if (hatless is not null) HatLooks.ListHidden(list.Items, in instance, hatless);
         }
@@ -305,7 +463,7 @@ sealed class CharacterFeed(GameHost host)
         foreach (var c in current.Characters)
         {
             // No look, or one the renderer could not build.
-            if (c.Appearance is not null && host.ActiveCharacters?.AssetState(c.Appearance) != "FAILED") continue;
+            if (c.DrawnLook() is { } drawn && host.ActiveCharacters?.AssetState(drawn) != "FAILED") continue;
 
             var clip = Vector4.Transform(new Vector4(c.Position + new Vector3(0, 10, 0), 1), view);
             if (clip.W <= 0.1f) continue;
@@ -392,12 +550,13 @@ sealed class CharacterFeed(GameHost host)
         var look = HeldLooks.HeldLook(HatLooks.WorldLook(c, out var hatless), c.HeldTool, out var heldPending);
         host.Decapitation.CutHead(c, look);
         bool hidden = host.Interiors.HiddenIndoors.Contains(c.Id);
-        var instance = new CharacterInstance(DrawKey(c.Id), look, c.Position, CharacterPoseBlending.DrawnYaw(c), [])
+        var pos = EffectivePosition(c);
+        var instance = new CharacterInstance(DrawKey(c.Id), look, pos, CharacterPoseBlending.DrawnYaw(c), [])
             { Scale = c.Scale, Hidden = hidden, Build = c.Build, IsPlayer = c.IsPlayer };
         list.Distant.Add(instance);
         if (hatless is not null) HatLooks.ListHidden(list.Distant, in instance, hatless);
         if (heldPending is not null)
-            list.Distant.Add(new CharacterInstance(DrawKey(c.Id) ^ (1L << 55), heldPending, c.Position, CharacterPoseBlending.DrawnYaw(c), [])
+            list.Distant.Add(new CharacterInstance(DrawKey(c.Id) ^ (1L << 55), heldPending, pos, CharacterPoseBlending.DrawnYaw(c), [])
                 { Hidden = true, IsPlayer = c.IsPlayer });
     }
 
@@ -424,7 +583,7 @@ sealed class CharacterFeed(GameHost host)
             (Vector3 Position, float Yaw, string? Clip)? inBar = null;
             if (c.Appearance is null || editing is { } edited && !EditorDraws(c.Id, edited, out inBar)) continue;
             // The snapshot's place: a tick's motion is well inside InReach's margin.
-            if (reachOf is not null && !reachOf.InReach(c.Position, eye, c.DrawDistanceScale) && !PortraitWanted(c.Id)
+            if (reachOf is not null && !reachOf.InReach(EffectivePosition(c), eye, c.DrawDistanceScale) && !PortraitWanted(c.Id)
                     && c.Id != host.Sandbox.SandboxHero)
             {
                 if (distant) AddDistant(list, c);
@@ -435,6 +594,7 @@ sealed class CharacterFeed(GameHost host)
         if (editing is null)
         {
             host.Decapitation.AddHeads(list);
+            host.CustomStartPreview.AddInstances(list, eye);
             if (host.Player.UiVisible && !host.Player.TitleOpen)
             {
                 RecordLooks.AddInstances(list, eye);
@@ -492,7 +652,7 @@ sealed class CharacterFeed(GameHost host)
         var poses = LayerPoses(c, before, alpha, posed, posed ? HeadPose(c, before, position, yaw, alpha) : null);
         if (host.Player.CharacterEditor.EditorIdle(c.Id) is { } stance) poses = EditorStances.EditorStancePoses(c.Id, stance);
         // The animal the editor shows plays an idle drawn when it was shown, in real time (the world stands paused behind the editor).
-        else if (host.Player.CharacterEditor.IsEditorAnimal(c.Id)) poses = EditorAnimalIdles.Poses(c.Id, c.RecordId, poses);
+        else if (host.Player.CharacterEditor.IsEditorAnimal(c.Id)) poses = EditorAnimalIdles.Poses(c.Id, c.RecordId, c.Appearance?.Race.StringId, poses);
         // The Meitou editor's bar (CharacterEditorHost): the shown character stands in it, the others sit on its seats.
         if (inBar is { } place)
         {
@@ -510,9 +670,9 @@ sealed class CharacterFeed(GameHost host)
         if (photoPosed && c.Carry is null) rotation = CharacterPoseBlending.Leaning(c, yaw);
         // The editor shows the character as it is dressed; elsewhere the Hide hats setting may leave its hat out.
         CharacterAppearance? hatless = null;
-        var worn = editing is null ? HatLooks.WorldLook(c, out hatless) : c.Appearance!;
+        var worn = editing is null ? HatLooks.WorldLook(c, out hatless) : c.DrawnLook()!;
         var held = HeldLooks.HeldLook(worn, c.HeldTool, out var heldPending);
-        var look = host.Player.CharacterEditor.Previews.EditorPreview(c.Id, c.Appearance) ?? held;
+        var look = host.Player.CharacterEditor.Previews.EditorPreview(c.Id, c.DrawnLook()) ?? held;
         if (editing is null) host.Decapitation.CutHead(c, look);
         var glide = host.Player.CharacterEditor.Previews.EditorBlend(c.Id);   // after the preview, which may just have swapped the look
         // A posed character plays its pose, not its ragdoll.
@@ -522,8 +682,10 @@ sealed class CharacterFeed(GameHost host)
                 ref CharacterPoseBlending.Slot(ref _spareRagdollsBySlot, c.Id.Slot));
         bool fullRated = editing is not null || _fullRate.Contains(c.Id) || photoPosed && !hidden
             || c.Id == host.Sandbox.SandboxHero && host.Sandbox.SandboxPicker?.Current is not null;
+        var anchor = AnchorOf(before, c, alpha);
+        bool editorBarStanding = inBar is { Clip: null };
         var instance = Drawn(c, look, position, yaw, poses, rotation, bones, hidden, fullRated)
-            with { Anchor = AnchorOf(before, c, alpha), UnitMovement = c.InBed };
+            with { Anchor = anchor, UnitMovement = c.InBed, Ik = IkModeOf(c, anchor, (editing is not null || inBar is not null) && !editorBarStanding) };
         if (photoLook.Weapon is { } weaponDrawn) instance = instance with { WeaponDrawn = weaponDrawn };
         if (photoLook.NoWeapon || photoLook.HeadPitch != 0)
             instance = instance with { WeaponsHidden = photoLook.NoWeapon, HeadPitch = photoLook.HeadPitch };
@@ -543,18 +705,21 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     (Vector3 Position, float Yaw, Quaternion? Rotation, CharacterSnapshot? Before) DrawnPlace(WorldSnapshot current, CharacterSnapshot c, float alpha)
     {
+        PreviousById.TryGetValue(c.Id, out var before);
+        if (c.Carry is null && c.DrawnPose is { } pose)
+        {
+            var (posePosition, poseRotation) = CharacterPoseBlending.MixDrawnPose(before?.DrawnPose, pose, alpha);
+            return (posePosition, TownBuildings.YawOf(poseRotation), poseRotation, before);
+        }
+
         var position = c.Position;
         float yaw = CharacterPoseBlending.DrawnYaw(c);
-        CharacterSnapshot? before = null;
-        if (PreviousById.TryGetValue(c.Id, out var found))
+        if (before is not null && !CharacterPoseBlending.Reanchored(before, c))
         {
-            before = found;
-            if (!CharacterPoseBlending.Reanchored(found, c))
-            {
-                position = Interp.Lerp(found.Position, c.Position, alpha);
-                yaw = Interp.LerpAngle(CharacterPoseBlending.DrawnYaw(found), CharacterPoseBlending.DrawnYaw(c), alpha);
-            }
+            position = Interp.Lerp(before.Position, c.Position, alpha);
+            yaw = Interp.LerpAngle(CharacterPoseBlending.DrawnYaw(before), CharacterPoseBlending.DrawnYaw(c), alpha);
         }
+        (position, var turn) = Afloat(c, position);
         Quaternion? rotation = null;
         if (c.Carry is { } carry)
         {
@@ -564,7 +729,8 @@ sealed class CharacterFeed(GameHost host)
         }
         else
         {
-            rotation = CharacterPoseBlending.Leaning(c, yaw);
+            position += VisualOffset(c);
+            rotation = Turned(CharacterPoseBlending.Leaning(c, yaw), yaw, turn);
         }
         return (position, yaw, rotation, before);
     }
@@ -584,7 +750,7 @@ sealed class CharacterFeed(GameHost host)
                 : _posesBySlot[c.Id.Slot] = new CharacterPose[drawn];
 
         // Between ticks the layers' clip times and weights move on from the last snapshot (BlendLayers).
-        if (posed) CharacterPoseBlending.BlendLayers(before, c, alpha, poses);
+        if (posed) CharacterPoseBlending.BlendLayers(before, c, alpha, poses, SnapshotSeconds());
         if (drawn > layers) poses[layers] = head!.Value;
         return poses;
     }
@@ -599,7 +765,7 @@ sealed class CharacterFeed(GameHost host)
         if (c.Appearance is not { Animal: null }) return null;
         Vector3? at = c.LookAt is { } now ? before?.LookAt is { } then ? Vector3.Lerp(then, now, alpha) : now : null;
         bool released = c.Down || !c.CarriedBy.IsNone || c.Ragdoll is not null || host.Config.FixHeadTurnBack && at is null;
-        double clock = host.Session.Clock.GameSeconds + alpha * host.Session.Simulation.TickSeconds;
+        double clock = host.Session.ShownGameSeconds;
         return _headTurning.Pose(c, at, position, yaw, clock, host.PopData?.Bodies.Constants.AnimationBlendRate ?? 4, released);
     }
 

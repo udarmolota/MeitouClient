@@ -69,6 +69,7 @@ static class ClanShield
         var actor = world.Characters.Cold(slot)!;
         int victim = VictimOf(world, actor, order, out int body);
         if (victim < 0 || !Shields(world, world.Players.OfCharacter(actor), world.Players.Of(victim))) return null;
+        if (order.Row == TaskType.FocusedMeleeAttack && body >= 0 && world.Players.Sparring.Opponent(slot) == body) return null;
         if (PvpZone.Holds(world, slot) && (body < 0 || PvpZone.Holds(world, body))) return null;
 
         if (world.SystemOf<PopulationSystem>() is not { Data: var data } || world.Players.Of(victim) is not { } faction) return null;
@@ -84,7 +85,7 @@ static class ClanShield
     static int VictimOf(World world, CharacterCold actor, OrderEntry order, out int body)
     {
         body = -1;
-        if (order.Site is { } site && SiteHarm(world, site, order.Row)) return SiteOwner(world, site);
+        if (order.Site is { } site && SiteHarm(world, actor, site, order.Row)) return SiteOwner(world, site);
         if (order.Row is TaskType.PutInCage or TaskType.FindCageAndPutIn or TaskType.FeedCorpseIntoMachine) return FactionOf(world, actor.Carrying);
         if (order.Site is not null || !CharacterHarm(order.Row)) return -1;
 
@@ -93,12 +94,13 @@ static class ClanShield
     }
 
     /// <summary>
-    /// The rows that harm the owner of the site they name: a container's loot, a door bashed, or a lock picked, cut or broken other than a torture
-    /// rack (peeler).
+    /// The rows that harm the owner of the site they name: a container's loot (unless its <see cref="Construction.BuildSite.UseAccess"/> permits
+    /// <paramref name="actor"/>'s faction), a door bashed, or a lock picked, cut or broken other than a torture rack (peeler).
     /// </summary>
-    static bool SiteHarm(World world, string site, TaskType row) => row switch
+    static bool SiteHarm(World world, CharacterCold actor, string site, TaskType row) => row switch
     {
-        TaskType.LootTarget or TaskType.BashDoorPlayerOrder => true,
+        TaskType.LootTarget => world.Buildings.Find(site) is not { } found || !world.Players.MayUse(actor, found),
+        TaskType.BashDoorPlayerOrder => true,
         TaskType.PickLock or TaskType.CutLock or TaskType.BruteForceLock => world.Fixtures.Find(site) is not { Rack: true },
         _ => false,
     };
@@ -112,9 +114,15 @@ static class ClanShield
             or TaskType.LiftPersonSnatchingAllowed or TaskType.LiftPersonSnatchingAllowedInTownOnly or TaskType.EatTargetAlive;
 
     /// <summary>
-    /// The owner of a fixture (a container, a door: a bought house's are its buyer's) or a building site; -1 for none.
+    /// The owner of a fixture (a container, a door: a bought house's are its buyer's) or a building site (an inn-rented bed or chest counts as its
+    /// tenant's); -1 for none.
     /// </summary>
-    static int SiteOwner(World world, string site) => world.Fixtures.Find(site)?.Owner ?? world.Buildings.Find(site)?.Owner ?? -1;
+    static int SiteOwner(World world, string site)
+    {
+        if (world.Players.InnRentals.TenantOfSite(site) is >= 0 and var tenant) return tenant;
+
+        return world.Fixtures.Find(site)?.Owner ?? world.Buildings.Find(site)?.Owner ?? -1;
+    }
 
     /// <summary>
     /// The human faction of the character <paramref name="id"/>; -1 for none or another faction's.
@@ -148,16 +156,17 @@ static class ClanShield
     #region Release
 
     /// <summary>
-    /// Applies <paramref name="command"/>: the carrier of the seat's character lets it go when mutual war keeps the carrier's faction from the
-    /// seat's (inputs phase).
+    /// Applies <paramref name="command"/>: the carrier of the seat's character lets it go when the character was picked up by consent
+    /// (<see cref="CharacterCold.CarriedByConsent"/>) or mutual war keeps the carrier's faction from the seat's (inputs phase).
     /// </summary>
     internal static void Release(World world, ReleaseCarriedCommand command)
     {
         var table = world.Characters;
         if (world.Players.SeatOf(command)?.Faction is not { Exists: true } own) return;
         if (!table.TryResolveNext(command.Character, out int body) || world.Players.OfCharacter(table.Cold(body)) != own) return;
-        if (!table.TryResolveNext(table.Cold(body)!.CarriedBy, out int carrier)) return;
-        if (!Shields(world, table.Cold(carrier)!, own.Index, table.Next[carrier].Position)) return;
+        var bodyCold = table.Cold(body)!;
+        if (!table.TryResolveNext(bodyCold.CarriedBy, out int carrier)) return;
+        if (!bodyCold.CarriedByConsent && !Shields(world, table.Cold(carrier)!, own.Index, table.Next[carrier].Position)) return;
 
         world.SystemOf<Carrying.CarrySystem>()?.LetGo(world, carrier);
     }

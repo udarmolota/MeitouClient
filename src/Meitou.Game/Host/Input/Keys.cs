@@ -377,6 +377,10 @@ public enum Key
     /// The numeric keypad's - (NUM-, the build map's second key for tilt, docs/game/ui-input.md section 4).
     /// </summary>
     KeypadSubtract,
+    /// <summary>
+    /// The numeric keypad's / (NUM/), separate from the main slash key.
+    /// </summary>
+    KeypadDivide,
 }
 
 /// <summary>
@@ -517,7 +521,55 @@ public readonly record struct Binding
     /// A short readable key label for player-facing UI (for example "T", "1", "Num 7", "Page Up", "Ctrl+T", or "Mouse Right").
     /// Separate from <see cref="ToString"/> (Meitou's config format) and <see cref="GameControls"/> (Kenshi's <c>controls.cfg</c> token names).
     /// </summary>
-    public string DisplayName() => IsMouse ? MouseLabel(Button) : Prefix(_modifiers) + KeyLabel(Key);
+    public string DisplayName() =>
+        IsMouse ? MouseLabel(Button) : DisplayPrefix(_modifiers) + (MacLabel(Key) ?? KeyboardLabels.Label(Key) ?? KeyLabel(Key));
+
+    /// <summary>
+    /// A chord's modifiers as the player reads them before its key. On macOS the keyboard's own symbols in Apple's order, nothing between
+    /// them (⌃ Control, ⌥ Option, ⇧ Shift: "⌃⇧P"), drawn from a system font (<see cref="Rendering.Ui.UiFontFallbacks"/>); elsewhere as
+    /// <see cref="Prefix"/> writes them.
+    /// </summary>
+    static string DisplayPrefix(KeyModifiers modifiers)
+    {
+        if (!OperatingSystem.IsMacOS()) return Prefix(modifiers);
+
+        return ((modifiers & KeyModifiers.Ctrl) != 0 ? "\u2303" : "") + ((modifiers & KeyModifiers.Alt) != 0 ? "\u2325" : "")
+            + ((modifiers & KeyModifiers.Shift) != 0 ? "\u21E7" : "");
+    }
+
+    /// <summary>
+    /// The host takes Command as the editing modifier, in text fields and for undo and redo (the Metal host,
+    /// <c>MetalGameLoop.TextHasKeys</c>): editing shortcuts are then shown with ⌘ (<see cref="EditChord"/>).
+    /// </summary>
+    public static bool CommandEdits { get; set; }
+
+    /// <summary>
+    /// A fixed shortcut as the player reads it, for a hint that is not a binding: <paramref name="modifiers"/> before <paramref name="key"/>
+    /// ("Ctrl+Z"; on macOS "⌃Z").
+    /// </summary>
+    public static string DisplayChord(KeyModifiers modifiers, string key) => DisplayPrefix(modifiers) + key;
+
+    /// <summary>
+    /// An editing shortcut (a text field's, undo, redo) as the player reads it ("Ctrl+F"; "⌘F" where <see cref="CommandEdits"/>).
+    /// </summary>
+    public static string EditChord(string key) => CommandEdits ? "\u2318" + key : DisplayChord(KeyModifiers.Ctrl, key);
+
+    /// <summary>
+    /// A modifier key's own label on macOS, where Ctrl is Control and Alt is Option; null for any other key and on other systems.
+    /// </summary>
+    static string? MacLabel(Key key)
+    {
+        if (!OperatingSystem.IsMacOS()) return null;
+
+        return key switch
+        {
+            Key.LeftControl => "Left Control",
+            Key.RightControl => "Right Control",
+            Key.LeftAlt => "Left Option",
+            Key.RightAlt => "Right Option",
+            _ => null,
+        };
+    }
 
     /// <summary>
     /// A mouse button's player-facing label ("Mouse Right", "Mouse 4").
@@ -561,6 +613,7 @@ public readonly record struct Binding
             Key.Keypad9 => "Num 9",
             Key.KeypadAdd => "Num +",
             Key.KeypadSubtract => "Num -",
+            Key.KeypadDivide => "Num /",
             Key.PageUp => "Page Up",
             Key.PageDown => "Page Down",
             Key.PrintScreen => "Print Screen",

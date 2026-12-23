@@ -17,7 +17,7 @@ hit code (whole-.text scan of reads at +0x248: only the armour and UI users): th
 (cut, blunt, pierce, stun 0) is then x the weapon's `human`/`animal`/`robot damage mult` (target robot race flag first, then the animal slot, then the human slot; 1 for a non-character
 target), x its `race damage` percent x 0.01 for the target's race, and, last, x the wearer's gear `damage output mult` (the whole packet, only when it is above 0 and not 1;
 the weapon skill itself is not scaled by it). Bleed multiplier (item `bleed mult`) and `armour penetration` ride along unscaled.
-Quality q = item level x 0.01 (`FUN_1400d3090`). Meitou: a WEAPON's `meitou skill` (not an editor field) names a code mod's skill that
+Quality q = item level x 0.01 (`FUN_1400d3090`). **Verified** (`FUN_140889cd0`, `FUN_140897f30`, `FUN_1408866b0`): a weapon computes two weights: combat weight (`Sword +0x230`, copied to `CharStats +0x228` and passed to `FUN_1408839a0` on periodic stat refreshes for attack/block speed and strength XP) = `max(weight kg * weight mod, 40 * blunt)`, and inventory weight (`Item +0x120`) = `max(weight kg * weight mod, 40 * blunt * weapon inventory weight mult * weight mult)`. `FUN_1408839a0` divides `FUN_1408838e0` by `weight strength diff max` before clamping to `[0, 1]` (**Verified**, disassembly at `140883a02`). Meitou: `WeaponStats.CombatWeight`, `WeaponStats.Weight`. Meitou: a WEAPON's `meitou skill` (not an editor field) names a code mod's skill that
 takes the category's skill's place in all of the above and in the weapon's experience ([modding](../modding.md), "Weapon types").
 
 Unarmed (stat-set category 5, the FISTS item for a person): rating R = lerp(e,0.2,1) x (martial arts raw + (int)(`unarmed bonus` with the [indoors](#indoors) modifier - dust penalty)) x slot 0x398
@@ -131,7 +131,7 @@ stumble threshold. A stumble clip is picked unless the hit is light and one is a
 only when heavy and none was playing; front/rear by a dot test (`FUN_140435600`). Humanoids only. "Heavy_Hit"
 / "Light_Hit" are only the Wwise "Impacts" switch (Heavy = a big clip). A picked clip cancels the defender's
 own technique (its blow never lands) and holds it in the stumble state until the clip ends (`FUN_140665490`,
-`FUN_14060cf60`, `FUN_140435570`); with no clip the technique is still cancelled. The break-out timer (`+0x124`, 1.2 s from the stumble's start, `FUN_14060cf60`)
+`FUN_14060cf60`, `FUN_140435570`); with no clip (`param_5 == 0`, including every animal) the swing and reaction continue untouched and `FUN_140665490` only clears stealth and writes `deadTimer = 0.2 s` (`calculateDeadTime(4)`) without arming `+0x144` (**Verified**, decompile). The break-out timer (`+0x124`, 1.2 s from the stumble's start, `FUN_14060cf60`)
 counts down each tick; once due, the first tick a swing at 10-99% progress is incoming (`+0x120`, the incoming list is non-empty) rolls the stumble break-out (`FUN_1406085e0`, chance `FUN_140885d80`);
 a failed roll sets the timer to 1.2 s again, a tick with no such swing leaves it due (**Verified**, decompile). Meitou: `CombatSlot.BreakOutTick`.
 A won roll plans a defence (+0x1f4 = 1), leaves the stumble for state 3 and clears +0x14c; state 3 (`FUN_14060d0b0`) starts it through `FUN_140609290`, whose chooser, the fighter still
@@ -168,20 +168,20 @@ rows, after a roll of `FUN_140885d80` against the strongest attacker whose swing
 direction 7 (from 1) or 9 (from 2/3) (`FUN_1404356c0`). A target playing a hit reaction grants 1 attack slot (`FUN_1406661d0`).
 **Verified**: after an attack the fighter waits 0.6 s after a hit, 0.3 s blocked, 0.2 s dodged
 (`FUN_14060a2f0`, `FUN_14060d6a0`; flat, no stats). The wait starts at the later of two points: the clip past 0.98 (`FUN_14060a590` arms +0x144 once
-`FUN_1405b4c00` calls the clip done; the 0.98 is read from the binary) and the clip's end marker, the technique's `acceptable end time` (`FUN_1405b34b0`: a clip is
+`FUN_1405b4c00` calls the clip done and `+0x14c <= 0`; if `+0x14c > 0`, `+0x144` is skipped and the fighter returns to state 4 with no wait once the clip leaves the active list, **Verified** `FUN_14060a590`, `FUN_1405b3ae0`) and the clip's end marker, the technique's `acceptable end time` (`FUN_1405b34b0`: a clip is
 busy while its progress is under the marker, and the wait counts only while none is busy; a record that stores 0, as most mods' do, is never busy). While +0x144 is set the
 fighter is forced into state 6 every tick (`FUN_14060d6a0`, the pause block before the decide step), so it neither decides nor starts a defence: a blow at it in its wait is
 met with no block or dodge (state 6's "attacked" test, `FUN_1402b3800`, sets state 4 and the pause block puts it back). Only a hit reaction (`FUN_14060cf60` clears +0x144)
-or the wait's end releases it; a swing stopped at a stop frame (attacked, `FUN_14060a590`) decides again at once instead. Meitou: `CombatSlot.PauseUntil`, `CombatTuning.SwingFinished`.
+or the wait's end releases it; a swing stopped at a stop frame (attacked, `FUN_14060a590`) decides again at once with no wait instead. Meitou: `CombatSlot.PauseUntil`, `CombatTuning.SwingFinished`.
 **Verified** (`FUN_14060d6a0`, technique +0x40 = `acceptable end time` / `num frames` from `FUN_1406684c0`): a target that goes down, dies or is caged mid-swing is dropped
 only once the clip's own progress reaches that marker; then the clip fades (`FUN_1405b3c60`), the fighter re-decides on the same tick and the chooser, its opponent pointer
 just cleared, picks a new target at once. The drop comes before 0.98 arms +0x144, so a kill has no post-swing wait: the clip's tail is the pause, and a later blow of the
 combo still resolves against the zone (the swing update runs on in state 0). Base martial-arts tails after the last blow (frames): Double strike 31→40 of 57, Double punch 23→33 of 52, kicklow 22→35 of 40,
 shotei 18→36 of 45, badpunch 24→38 of 45, mega kick 32→54 of 63, jump knee 40→75 of 80; a row with marker 0 drops at once. Meitou: `CombatSystem.FinishingSwing` (before, the
 swing was cut on the killing blow's tick and the next one started at once). Before swinging, an attacker in reach asks its target
-(`FUN_14060c670` → `FUN_140666a30`): target swinging at it → the attacker blocks; target stumbling or blocking →
-attack; otherwise an initiative roll on both attack skills (`FUN_140665370`, the skill roll above). If the asker wins,
-the target blocks. If the target wins, the asker is refused; with no free slot it is refused too, and waits
+(`FUN_14060c670` → `FUN_140666a30`): target swinging at it → the attacker blocks; target stumbling, actively defending (state 1, `+0x144` clear: `FUN_140609290` never sets `+0x144`), or free of its own swing with another incoming attack already queued (`+0x240 != 0`) →
+attack with no initiative roll; otherwise an initiative roll on both attack skills (`FUN_140665370`, the skill roll above). If the asker wins,
+the target blocks. If the target wins while swinging at someone else, the asker gets state 5 (circle, re-asking next tick with no lockout); if the target is free and targets the asker, the asker gets state 1 (which drops to a 0.2 s wait in `FUN_140609c70` when no swing is incoming yet); with no free slot it is refused too, and waits
 (see [Attack slots and circling](#attack-slots-and-circling)). `max simultaneous hits` caps one blow's targets ([attack zone](#attack-zone));
 `power N` multiplies hit N's packet; `limb N` picks the punch/kick sound.
 
@@ -310,10 +310,10 @@ or walls (only `LockSystem` door bashing and wall smashing do, [locks](locks.md#
 Whether a swing connects is settled by these four rules, none of which the engine had before:
 
 - **No facing test to start**: the start (`FUN_1402b4570`) tests only the gap (above); it never checks the angle to the target.
-- **A swing has no steering.** The attack start and every swing tick set the movement's animation-driven flag (+0x37c = 1, `FUN_14065e240`); in the movement update (`FUN_14065ffa0`) that selects the
+- **A swing or dodge has no steering.** The attack start and every swing tick set the movement's animation-driven flag (+0x37c = 1, `FUN_14065e240`), and the animation layer manager sets it while any relocating layer (which includes every dodge) plays (`FUN_1405b5c30`); in the movement update (`FUN_14065ffa0`) that selects the
   branch that moves the body only by the last animation root-motion displacement (+0x380, written by the animation update `FUN_1405b68c0` from the relocating clips) divided by the frame time. The fight
   steering (bands, repulsion, footwork speed) does not run until a state with its own update clears the flag again (`FUN_1402ae900` and the states 5 and 6 updates do, `FUN_14060cf60`/`FUN_14060d6a0` too).
-  `AttackState` has no update; the band the older notes gave a swing is `AttackState.Enter`'s walk when no technique is in reach. So during a swing the attacker neither closes in nor drifts: it moves
+  `AttackState` has no update, and `CombatClassAI::blockState` (`FUN_14060a190`) returns immediately after `FUN_140609c70` when the current technique has `is dodge` (`+0x2d`), never calling `FUN_1402ae900`; the band the older notes gave a swing is `AttackState.Enter`'s walk when no technique is in reach. So during a swing or dodge the fighter neither closes in nor drifts: it moves
   by the clip's root motion (the technique's `Bip01` track) and the push of the bodies round it.
 - **The heading is set at once, not turned.** `FUN_140665250` (CharMovement vfunc 0x30) writes the normalised direction into +0xd0; vfunc 0x38 (`FUN_14065dc90`) points it at a position. The attack start
   calls vfunc 0x38 with the target's place when it is over 5 away (`FUN_140666400`; the constant at `0x1416ad4b0` is 25 = 5²). Each swing tick, while no blow has passed (+0x268 = 0), the swing's progress (+0x140)
@@ -328,7 +328,7 @@ Whether a swing connects is settled by these four rules, none of which the engin
 
 Out of a swing, steering sets the heading to the target every tick ([Fight steering](#fight-steering)), so a fighter that is not running always starts its swing facing the target.
 
-Meitou: `Fighting.Steer` returns false while `AttackTech >= 0` (no band, no path: the fighter stands), `CombatSystem.SwingAim` + `MovementSystem` set the heading as above, and `MovementSystem`'s steering and
+Meitou: `Fighting.Steer` returns false while `AttackTech >= 0` or `combat.IsDodge(st.ReactTech)` (no band, no path: the fighter stands and moves by root motion only), `CombatSystem.SwingAim` / `DefenceAim` + `MovementSystem` set the heading as above, and `MovementSystem`'s steering and
 path-facing branches set the heading at once (before, `Turn` at 4π rad/s, which left an attacker whose target slipped past it 100° and more off for the blow).
 
 ### Attack slots and circling
@@ -356,7 +356,9 @@ as the fighters whose target it is stand for it), stamped with the owner's `List
 - **The answer to an ask** (`FUN_140666a30`, CombatClass vtable +0x28). `FUN_14060c670` calls it on the *target's* CombatClass with the asker, the
   asker's fighting stat (`FUN_140885e40`) and its +0x14c timer; the return value is the asker's planned next state (+0x1f4): 0 attack, 1 defend,
   5 circle. **Observed**, in order: target's fight task not running (+0x130) → 0; target attacking (state 0, or deciding with plan 0) while
-  `FUN_140665420` (its +0x140 value, read only when the asker's hand passes a test) is strictly between 0 and 1 → 1; no free slot
+  `FUN_140665420` is strictly between 0 and 1 → 1. **Verified** (decompile of `FUN_140666a30`, `FUN_140665420`, `FUN_140608460`):
+  the target gives its swing progress (+0x140) when the asker is in its attack zone (+0x1e0) or is its direct target (+0x298).
+  Either case forces defence before the slot check, including a second attacker caught in a sweep. Otherwise, no free slot
   (`FUN_140666310`) → 5; target stumbling (state 8, or deciding with plan 8) or `Character::stumbleState` `FUN_140435570` true (a stumble clip still playing) →
   **mass combat XP** to the target, take the slot again, +0x120 = 1 → 0; target without a target (+0x2a0 = 0xb) → plan 2, slot → 0 / 5;
   the target fighting someone other than the asker (its target handle +0x298 `operator!=` the asker, **Verified**) with +0x144 (`inDeadTime`) clear (+0x144 is set when the defence update `FUN_14060a190` →
@@ -524,7 +526,7 @@ Meitou (`CombatSystem.HasSlot` / `MayJoin`, `Fighting.Steer`):
 - **Being targeted.** Choosing a fight target (`CombatClass::setAttackTarget`, `setAttackTargetHandle`) calls `AI::underMeleeAttack` on the
   target at once (through `Character::attackingYou`), before any blow; dropping it sends "stop", which only removes the attacker from the
   target's engaged list. A landed blow (not blocked or dodged) on a defender whose fight is off sends it too (`FUN_1404394f0`). The call ends the
-  target's sneaking, adds the attacker to its engaged list, to its senses (seen, alert timer 5) and to its squad memory as TEMP ENEMY (kind 4,
+  target's sneaking (`Character::setStealthMode(false)` `FUN_1405ca9a0`, which leaves posture 1 staying low alone, **Verified**), adds the attacker to its engaged list, to its senses (seen, alert timer 5) and to its squad memory as TEMP ENEMY (kind 4,
   not for allies; the whole squad then takes it for an enemy, [squad memory](dialogue.md#squad-memory)), and when the target's fight is off: unless it is getting up, or is player-side and moving (CharMovement
   +0x24, `Character::isWithThePlayer`), its current goal is cleared and it replans (`AITaskSytem` vfunc 3), and either way its conversation
   breaks off ([attacked while talking](dialogue.md#firing-an-event)) and a campaign it marches in may start ([attacked on the march](factions-squads-towns.md#campaigns)); a target getting up instead has a 10% chance of its knockout timer (+0x4f8 = MedicalSystem +0xa0) being set to 10.0: knocked down again for 10 s (**Verified**). The roll is one per attacker per target taken, with no limit on the attackers: the setters call only when the target changes (`FUN_140665580` compares the held pointer, `FUN_140665650` returns for the same hand) and the roll has no other test than fight off and getting up (`FUN_140999f00`). One getting up can be taken from the get-up's start: `Task_GetUp`'s start queues the whole-body ragdoll off (`FUN_1405c69f0` calls `FUN_1405cbd60` with off and WHOLE) and the request setter `FUN_1405d0db0` holds only an "on" request while the get-up blend runs, so `isRagdoll` (`FUN_1407d1440`, which the chooser skips) is false through the blend and the clip; the chooser's best starts at -9999 and the goal finders `FUN_14059ee50`, `FUN_14059f3a0`, `FUN_14059f720`, `FUN_14059fa70`, `FUN_14059fd70`, `FUN_140794160` take any candidate it returns, so the x0.1 leaves a lone candidate in (**Verified**, decompile). So one getting up stays up with 0.9^n for the n attackers that take it: a player character ordered up from playing dead in a crowd is all but surely down again for 10 s, without a blow. **Observed** in Meitou (#1024's save, 77 hostile thralls in one room; headless `probe`, whose get-up lasts 25 ticks: 5 of 6 ordered get-ups ended by a roll within 2 ticks; the report's action log shows the same 10 s cycle). The targeting path sets the call's last flag (r9b = 1 in the disassembly), the hit path
@@ -539,7 +541,7 @@ Meitou (`CombatSystem.HasSlot` / `MayJoin`, `Fighting.Steer`):
   the flag set: the forced sense of the shooter with the alarm flag (`FUN_140858f40`, 1), sneaking off (`FUN_1405ca9a0`, 0), the squad's TEMP_ENEMY tag
   (`FUN_1406744a0`, 4), the shooter on the target's engaged list (`FUN_140666e20`), and with its fight off (+0x130) and not getting up (+0x278) a replan, the speech interrupt (`FUN_1406855c0`) and the campaign start (`FUN_140999c30`); no knock-down roll and no stand from staying low (**Verified**, decompile; the only writer of 10.0 to +0x4f8 is
   `FUN_140999f00`). The setter's clear branch and the turret task's end (`FUN_140437470`) take the shooter off again. A turret's harpoon is the same shot (a `GunClassTurret`), so a gunner is on its target's list from its first harpoon until it aims elsewhere or leaves. So crossbowmen picking or shooting a character that gets up never knock it down, and a target learns of a shooter at its first shot. Meitou:
-  `CombatSystem.Alerts` for a melee attacker, the first shot since the pick for a shooter (`RetaliationSystem.AlertsNow`; the bowman's alert adds `AggroSystem.Alarm`; its fight target stands for the list entry), every harpoon for a turret's gunner (`RetaliationSystem.TurretShot`; the entry `CombatSystem.TurretShotAlert`, kept on `TurretState.PushedOn` and taken off by `TurretAimMoved`), taken by
+  `CombatSystem.Alerts` for a melee attacker (tested once per target change, matching `setAttackTarget`: a failed place/floor/line test does not retry on later ticks), the first shot since the pick for a shooter (`RetaliationSystem.AlertsNow`; the bowman's alert adds `AggroSystem.Alarm`; its fight target stands for the list entry), every harpoon for a turret's gunner (`RetaliationSystem.TurretShot`; the entry `CombatSystem.TurretShotAlert`, kept on `TurretState.PushedOn` and taken off by `TurretAimMoved`), taken by
   `RetaliationSystem` the same tick (it ends sneaking, makes the attacker a threat of the target at once, `AggroSystem.Force`, and asks an NPC's AI to think at the next tick; `CombatSystem.FightOff` tests `MeleeCombatMode` alone for ranged alerts and bolt hits so a crossbowman under fire replans and breaks off speech, and `IsInCombatMode(1, 1)` for melee alerts and blows so a shooter with a live target counts as in combat); same place by `SightMap.PlaceOf`, same floor as within 20 units of height inside, a terrain and
   building line between the eyes; aware = fighting the attacker or hit by it (engine readings). The 10% knock-down: `CombatSystem.UnderAttackGettingUp`, from the alert of
   an attacker not in ranged mode (`CombatSlot.Ranged`) and from a landed melee blow outside a fight; a bolt's stagger skips it. A landed blow on an NPC outside combat, or a bolt on an NPC outside melee combat, not getting up, asks its AI to think again (`CombatSystem.HitReplan`).
@@ -685,12 +687,15 @@ Each frame it builds a velocity from forces, not a path:
   state 5 (`FUN_1402b3180`: n = m, f = `FUN_14060cd20` (+ 12 while running when unfocused), `powerThrough` off unless focused);
   state 5 escorting (+0x178 → +0x20 set: n = `FUN_14060cd20` (+ 12 while running), f = 50); state 6 (n = N/4 + 15, f = 3N + 25, the drawn side speed); the walk
   of `AttackState.Enter` when no technique is in reach (slot 1 `1402b4af0` → `FUN_1402b4570`: n = 0.5m, f = 0.5 × `FUN_14060cd20`, `powerThrough` on; **a swing itself has no band**, see
-  [Facing and movement in a swing](#facing-and-movement-in-a-swing)); defending (slot 12: n = r + 7.5, f = r + 19, kept to the followed attacker +0x1a8 with limit 16, or to a designated
+  [Facing and movement in a swing](#facing-and-movement-in-a-swing)); defending plain block (slot 12 `FUN_14060a190`, skipped when `is dodge` is set: n = r + 7.5, f = r + 19, kept to the followed attacker +0x1a8 with limit 16, or to a designated
   target +0x2c8 with `powerThrough` and limit 18); the defaults are 10, 20, limit 200. The **circling speed +0x114 is written but never read** (no read of +0x114 or
   CharMovement +0x22c anywhere): state 6 does not orbit. Note `FUN_14060cd20` adds `+m` so subtracting `m` in `FUN_1402ae320` yields `f′ = +0x150 − L/4` (`CombatTuning.StandGap`); passing `StandGap` directly to `Band` without `+m` subtracted `m` twice and collapsed large creatures' bands to `[1, 6]`.
 - **Seek** along the facing (the unit vector to the target, or the lead point while chasing): with d = centre distance and R = own radius
   `+0xe0` + target radius (`getRadius`, footprint × size), m(X) = (d / (R + X) − 1) × 100; outside max the seek is m(max) × 2 × speed mult
   (walk in), inside it min(m(min), 0) (back off only inside min; not while chasing). A forced point (+0x50) adds 750 × the unit vector to it.
+  Meitou engine rule (`CombatSteering.SeekPoint`, #2678): not leading, after a target out of a fight whose aim point (place + velocity ×
+  `AimLeadSeconds`, where `StartAttack` measures the swing's gap) is farther than the target, it seeks that aim point and still faces the target;
+  seeking the target itself, an unarmed fighter paced just outside its reach behind a crawling or limping enemy.
 - **Repulsion** (`FlockingTools::calculateCurrentRepulsionVector` `FUN_1402e9740` over the [flocking list](#attack-slots-and-circling)): each
   other character c except the target, enemies (c's `isEnemy` of the mover) with radius R + ENEMY_DIST (+0xfc = 15 + 30u) and non-enemies with
   R + ALLY_DIST (+0x100 = m + 30u), pushes along the flat unit vector away from c by (1 − d / (r_c + radius)) × 100 when positive
@@ -762,7 +767,7 @@ which its next update (`FUN_14050d920` → `FUN_14050d7d0`) consumes by dropping
   with the dev tools): an idle character 900 from its attacked mate took goal 15, Equipping weapon, then Moving at its run speed, and Attacking on the frame its target
   came within 500 on the ground (502.8, then 492.9), still running; with water on the way Attacking began as it left the water (row 4's swim states). A character
   fighting its own attackers under 32 while its mate was attacked 777 away took 15 with Moving within 15 frames of its last threat going, and Attacking about 526 from
-  the mate. Meitou: a fight the AI's own goal started (`AiSystem.OwnsFight`: an attack goal's, a protect goal's or 32's, a player character's or an NPC's) ends as soon
+  the mate. Meitou: a fight the AI's own goal started (`AiSystem.OwnsFight`: an attack goal's, a protect goal's or 32's, a player character's or an NPC's), or a player character's row 13 goal or defensive reaction fight, ends as soon
   as its choice finds no one (`CombatSystem.OwnFight`) and the AI chooses at the next tick; the act-out of a combat goal moves a person that would not shoot to a pick 500
   or more away on the ground instead of asking the fight (`AiSystem.ClosesIn`, `BeyondAttackRow`; the mode by `MoveMode`,
   [pathfinding](pathfinding.md#running-after-a-moving-target)), except an NPC person whose way there a gate or wall blocks (row 1's list B holds 90 as row 4's
@@ -1125,7 +1130,8 @@ all go at once on the first first-aid update that finds no open wound record (**
 renderer draws them (in flight interpolated between ticks); a stuck bolt sits 2 units back along its flight from its bone's origin (engine choice for
 the random vertex), not saved.
 Meitou `tracers` switch (default; Faithful: none, as the game): a semi-transparent streak behind each drawn bolt in flight (`GameHost.AddTracers`, drawn by
-`ParticleRenderer.Tracers` with the particles), white and unlit, 0.2 s of its flight long (at most 500 units, never back past the muzzle); when the bolt sticks or goes, its tail
+`ParticleRenderer.Tracers` with the particles), white and unlit, 0.2 s of its flight long (at most 500 units; a mod's bolt can set its own
+length, `ModBolt.TracerLength`), never back past the muzzle; when the bolt sticks or goes, its tail
 flies on into the stop point within 0.15 s. Needs the particle renderer: nothing shows with `--no-particles`. Not a base-game behaviour!
 
 ### Shot origin and flight collision
@@ -1140,7 +1146,9 @@ thread (raycastClosestShape, group mask `0x087fde47`, read one frame late); a hi
 passable parts. The shooter is skipped (`FUN_1400cd0b0`). The flight tests only what the physics scene holds: `FUN_1404380e0` has no case for
 collision not there yet, and a zone's buildings are in the scene before the zone loads ([zone loading](game-loop.md#zone-loading-and-collision)).
 Meitou: the simulation fires from a fixed point 15 up and 8 ahead (`RangedTuning.Barrel*`, measured
-from the posed muzzle) and tests the click hulls, the terrain and the buildings' collision (`SolidHits`; no foliage), passing collision still
+from the posed muzzle) and tests the click hulls, the terrain, the buildings' and map features' collision and, as the flight mask, the
+foliage's own collision (`SolidHits` with `foliage`: rocks and trunks with a collision file and walkable foliage, groups 6 and 14, not the posts a
+mod's bodies get for cutter-only trees; a bolt that meets it lands as on a building), passing collision still
 being read ([ranged](../simulation.md#ranged)); the renderer draws a new bolt from the shooter's posed
 muzzle and closes the gap to its simulated flight over 150 units (`GameHost.LaunchBlend`).
 
@@ -1159,6 +1167,10 @@ still running answers "pending". **Line of fire** (`FUN_140437ad0`): from the mu
 the shape's handle: a character that is not the shooter and not an enemy (`Character::isEnemy` slot 0x3e8, disguises counted) holds (2); any enemy, the target or another, fires (1);
 another object (a building) blocks (0) unless the shooter is nearer the target than the hit point (feet to feet, `FUN_1404346d0`); a shape without an object and no hit at all
 fire. The terrain is such a shape (`FUN_1407eaf90`: heightfield, group 2, no user data and no handle set), so a hill in the way fires into the hill. So packed ranks hold: a rear rank's line runs into the front rank's hulls (5 wide, 6 apart in Meitou's battle) unless they stand aside.
+Door parts (group 5, [collision](../formats/collision.md#collision-groups-observed-fun_14055f6e0-and-the-loaders)) are in neither this mask nor the flight's, so a shut gate
+stops no shot: **Verified** with the harness on 1.0.65 (#2949's save: a crossbowman inside a player outpost's closed, locked Defensive Gate IV, ordered
+to attack a slaver outside it, shot through the gate, hit for 79 and gained Crossbows XP). Meitou: the same (door parts are not in `SolidHits`);
+the Fixes option "Gates stop shots" (off by default) makes a shut gate's leaf stop them ([optional fixes](../optional-fixes.md#shots-through-a-closed-gate-2949)).
 **Turret's mount** (**Verified** by decompile; names from KenshiLib's exports): the ray request (`FUN_140435b40`) asks the gun whether the first shape met is a building
 (object kind 0) whose handle equals its turret's mounted building (gun slot 11 `GunClassTurret::didThisTraceHitOurMountedBuilding` `FUN_140438050`; the turret is gun `+0x128`,
 `TurretBuilding::getMountedBuilding` returns `+0x478`, the saved `mounted` handle). Then a second ray (`FUN_140434750`, same mask and direction) starts from gun slot 10
@@ -1187,7 +1199,8 @@ Meitou: `CombatSystem.HullHalf`, `HitHull`, `LineOfFire`, `ClosingRayPasses`; a 
 (`FUN_1409991d0`, weapon choice `FUN_1405c97a0`). Without both, the shooting gate (`FUN_1407f2840`) fails: attack orders stay melee (`FUN_1407f9e20`) and the
 Shooting tasks 262/263/266 (condition 161) are not planned; an arm's change puts the held weapon away (`FUN_1405cc230`): a two-arm one on either arm, another
 when an arm it needs is out. The melee weapon drawn (`FUN_140345c10`; hip and back are the first item of the `hip` and `back` sections, `FUN_140747c30`,
-`FUN_140747e00`): right arm out, none (fists); right only, the hip one; both, the back one unless it is a crossbow, else the hip one. Meitou
+`FUN_140747e00`): right arm out, none (fists); right only, the back one unless its `skill category` is 3 (Heavy), 6 (Bow) or 8 (Polearms),
+else the hip one (`Fighter.NeedsBothArms`); both, the back one unless it is a crossbow, else the hip one. Meitou
 adds one exception for its worn unarmed weapons ([characters](../characters.md#worn-unarmed-weapons)). The hip one replaces a drawn
 back one only when it rates higher by Item vtable +0x378, which returns 0 for every WEAPON and CROSSBOW (`FUN_1408a52d0`), so never. **Observed**, not built:
 with both arms, `FUN_140334250` keeps the weapon held instead of drawing the back one; it is true when the character's location resolves to a building whose

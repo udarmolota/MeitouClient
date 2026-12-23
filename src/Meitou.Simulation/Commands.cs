@@ -42,10 +42,11 @@ public sealed record MoveOrder(IReadOnlyList<CharacterId> Characters, Vector3 Ta
     public IReadOnlyDictionary<CharacterId, float>? Facings { get; init; }
 
     /// <summary>
-    /// Optional client routes for the server to validate. Only the hub's command message carries them.
+    /// An attack move (Advanced setting Attack move, docs/game/ui-input.md "Attack move"): each character that gets to its point attacks the
+    /// conscious character hostile to its player closest to <see cref="Target"/> (<see cref="Combat.AttackMoves"/>). <b>Engine</b>, not in the
+    /// original; not saved.
     /// </summary>
-    [Replication.WireIgnore]
-    internal IReadOnlyDictionary<CharacterId, byte[]>? Routes { get; init; }
+    public bool Attack { get; init; }
 }
 
 /// <summary>
@@ -193,6 +194,11 @@ public sealed record SeatJoinCommand(string? ClanId = null, string? ClanName = n
 /// bound to the faction keep their binding.
 /// </summary>
 public sealed record SeatFactionCommand(string PlayerId, string FactionId) : SimCommand;
+
+/// <summary>
+/// The host makes a connected player the owner of the faction they still play. The member key survives seat renumbering.
+/// </summary>
+public sealed record RecoverOwnershipCommand(string Member, int Faction) : SimCommand;
 
 /// <summary>
 /// A seat asks for the game's clock (docs/replication.md "Replica session"; <b>Engine</b>): <paramref name="Paused"/> holds the game paused for as

@@ -1016,16 +1016,26 @@ sealed class HudPanels(PlayerInterface player)
     /// <summary>
     /// The body parts' medical rows, with the Meitou UI's threshold lines under their tooltips when <paramref name="limits"/>.
     /// </summary>
-    static void AddPartRows(List<PlayerInterface.MedicalRow> rows, CharacterSnapshot lead, float? koPoint, bool unconscious, bool limits)
+    void AddPartRows(List<PlayerInterface.MedicalRow> rows, CharacterSnapshot lead, float? koPoint, bool unconscious, bool limits)
     {
-        foreach (var part in lead.HealthParts)
+        // A replica's snapshot carries the server's names. Use the client's translated records for both the bar and its tooltip.
+        var db = player.Session is Host.Replica.ReplicaSession ? player.GameDb?.Invoke() : null;
+        foreach (var source in lead.HealthParts)
         {
+            var part = source;
+            if (db?.Find(source.Id) is { Name.Length: > 0 } record)
+            {
+                string name = ShownText.Record(source.Id, record.Name);
+                if (name != source.Name) part = source with { Name = name };
+            }
+
             // The original's row (FUN_14088a8f0): the green and the number are the flesh less the stun, the yellow adds the bandage, the white is
             // the green plus the splint (rig x 0.01), none on a stump; a stump or a crushed limb shows the Crushed layer.
             float max = Math.Max(part.Maximum, 1e-3f), health = part.Flesh - part.Stun, green = health / max;
             bool stump = part.Limb == Simulation.Bodies.LimbState.Stump;
             string partTip = TooltipRuntime.PartTip(part, koPoint, unconscious);
             if (limits && TooltipRuntime.PartLimits(part, koPoint) is { } partLimits) partTip += "\n" + partLimits;
+            if (limits && TooltipRuntime.PartArmour(part, lead.Animal) is { } partArmour) partTip += "\n" + partArmour;
 
             rows.Add(new(part.Name, green, (health + part.Bandage) / max, (max - part.Stun) / max,
                 ((int)MathF.Floor(health + 0.1f)).ToString(CultureInfo.InvariantCulture), TooltipRuntime.PartArrows(part, koPoint), part.Robotic,

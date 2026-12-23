@@ -33,6 +33,12 @@ public sealed partial class UiPainter : IDisposable
     internal const string LineType = "Line", LineFrom = "LineFrom", LineTo = "LineTo", LineWidth = "LineWidth";
 
     /// <summary>
+    /// The type of a control drawn as a vector speaker icon inside its bounds in its background colour, with optional <see cref="SpeakerLevel"/>
+    /// (0..1) and <see cref="SpeakerMuted"/> (<c>"true"</c>).
+    /// </summary>
+    internal const string SpeakerIconType = "SpeakerIcon", SpeakerLevel = "SpeakerLevel", SpeakerMuted = "SpeakerMuted";
+
+    /// <summary>
     /// A control property (pixels): the smallest its caption is drawn, in place of the frame's minimum text size; a code mod's character panel line
     /// drawn smaller than the HUD's text takes it (<c>UiCharacterLine.TextScale</c>).
     /// </summary>
@@ -558,6 +564,12 @@ public sealed partial class UiPainter : IDisposable
             return;
         }
 
+        if (c.Type == SpeakerIconType)
+        {
+            PaintSpeakerIcon(c, b, clip, width, height, pass);
+            return;
+        }
+
         PaintBackground(c, b, clip, mouse, active, width, height, pass);
         PaintImage(c, b, clip, width, height, pass);
         PaintSkin(c, b, clip, widgetState, selected, width, height, pass);
@@ -577,6 +589,22 @@ public sealed partial class UiPainter : IDisposable
         float.TryParse(c.Properties.GetValueOrDefault(LineWidth), NumberStyles.Float, CultureInfo.InvariantCulture, out float thickness);
         var colour = c.Background with { W = c.Background.W * Alpha(c.Properties) };
         _overlay.Line(from.X, from.Y, to.X, to.Y, MathF.Max(1, thickness), colour);
+        _overlay.Flush(width, height, clip, pass);
+    }
+
+    /// <summary>
+    /// A <see cref="SpeakerIconType"/> control: a vector speaker icon inside <paramref name="b"/> in its background colour.
+    /// </summary>
+    void PaintSpeakerIcon(UiControl c, UiRect b, UiRect clip, int width, int height, DebugOverlay.OverlayPass pass)
+    {
+        float level = float.TryParse(c.Properties.GetValueOrDefault(SpeakerLevel), NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed)
+            ? parsed
+            : 1f;
+        bool muted = c.Properties.GetValueOrDefault(SpeakerMuted) == "true";
+        var colour = c.Background with { W = c.Background.W * Alpha(c.Properties) };
+        if (colour.W <= 0.001f) return;
+
+        Multiplayer.MeitouVoiceHud.DrawSpeakerIcon(_overlay, b, colour, level, muted);
         _overlay.Flush(width, height, clip, pass);
     }
 
@@ -1148,7 +1176,7 @@ public sealed partial class UiPainter : IDisposable
     /// <see cref="DebugOverlay.WrapLines"/>'s paragraph splitting and space collapsing; for unwrapped text, matches <see cref="FitLines"/>'s
     /// line-break splitting.
     /// </summary>
-    static int[][] MapLineIndices(string text, IReadOnlyList<string> lines, bool wrap)
+    internal static int[][] MapLineIndices(string text, IReadOnlyList<string> lines, bool wrap)
     {
         var map = new int[lines.Count][];
         int pos = 0;
@@ -1187,7 +1215,7 @@ public sealed partial class UiPainter : IDisposable
     /// Where <paramref name="index"/> in the text falls in <paramref name="map"/> (from <see cref="MapLineIndices"/>): the line and the column in
     /// that line.
     /// </summary>
-    static (int Line, int Column) IndexToLineCol(int[][] map, int index)
+    internal static (int Line, int Column) IndexToLineCol(int[][] map, int index)
     {
         for (int l = 0; l < map.Length; l++)
         {

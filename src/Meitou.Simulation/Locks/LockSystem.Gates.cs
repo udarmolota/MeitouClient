@@ -73,7 +73,9 @@ public sealed partial class LockSystem
         foreach (var f in fixtures.OfBuilding(building))
         {
             if (f.Kind != FixtureKind.Door) continue;
-            int s = f.DoorBroken || f.Motion is DoorMotion.Open or DoorMotion.Opening ? 1 : f.Lock is { EffectivelyLocked: true } ? 3 : 2;
+            int s = f.OpenForEntry ? 1
+                : f.Lock is { EffectivelyLocked: true } ? 3
+                : 2;
             state = state == 0 ? s : Math.Min(state, s);
         }
 
@@ -335,8 +337,10 @@ public sealed partial class LockSystem
     /// </summary>
     internal static Fixture? FirstDoor(World world, string building)
     {
-        foreach (var f in world.Fixtures.OfBuilding(building))
-            if (f.Kind == FixtureKind.Door && f.DoorIndex == 0) return f;
+        // By index: a gate guard asks every tick, and a foreach over the read-only list would allocate an enumerator.
+        var fixtures = world.Fixtures.OfBuilding(building);
+        for (int i = 0; i < fixtures.Count; i++)
+            if (fixtures[i] is { Kind: FixtureKind.Door, DoorIndex: 0 } door) return door;
 
         return null;
     }
@@ -385,16 +389,23 @@ public sealed partial class LockSystem
         if (state == 2 && !c.BashErrand && DoorPlan.AggressiveTowards(world, Combat, c, g.Building, main.Door.Position) <= 1) return false;
 
         // Its own faction's locked gate is unlocked at the leaf, not bashed (see UnlocksOwn).
-        if (!UnlocksOwn(main.Door, c, world.Characters.Cold(t)) && !_gatePlan.PlansBash(world, Combat, this, s, t, g.Building, main.Door, main.Spot)) return false;
+        if (!UnlocksOwn(main.Door, c, world.Characters.Cold(t)) && !ThreadGatePlan().PlansBash(world, Combat, this, s, t, g.Building, main.Door, main.Spot))
+            return false;
         c.Bashing = main.Door.Id;
         c.BashTime = 0;
         return true;
     }
 
     /// <summary>
-    /// The planner's view of an attacker whose target is behind a gate, reused across plans.
+    /// Thread-local planner view of an attacker whose target is behind a gate, safe for concurrent server look rounds.
     /// </summary>
-    readonly GatePlan _gatePlan = new();
+    [ThreadStatic]
+    static GatePlan? s_gatePlan;
+
+    /// <summary>
+    /// Returns this thread's reusable <see cref="GatePlan"/>.
+    /// </summary>
+    static GatePlan ThreadGatePlan() => s_gatePlan ??= new GatePlan();
 
     /// <summary>
     /// How a ransacker (goal 216) at <paramref name="from"/> gets past the gates between it and a building at <paramref name="to"/>, by the planner
@@ -409,7 +420,7 @@ public sealed partial class LockSystem
             return (DoorPlan.Entry.Walk, null);
 
         if (gate is not { } g || MainGateDoor(world, g.Building) is not { } main) return (DoorPlan.Entry.Blocked, null);
-        var entry = _gatePlan.PlansEntry(world, Combat, this, s, to, g.Building, main.Door, main.Spot);
+        var entry = ThreadGatePlan().PlansEntry(world, Combat, this, s, to, g.Building, main.Door, main.Spot);
         return (entry, entry == DoorPlan.Entry.Bash ? main.Door.Id : null);
     }
 
@@ -436,7 +447,7 @@ public sealed partial class LockSystem
     {
         int n = 0;
         var table = world.Characters;
-        for (int s = 0; s < table.HighWater; s++)
+        foreach (int s in table.Slots(ColdColumn.Bashing))
             if (table.Next[s].Alive && table.Cold(s) is { Bashing: { } id } && id == doorId) n++;
         return n;
     }

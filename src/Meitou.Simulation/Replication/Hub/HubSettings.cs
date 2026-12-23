@@ -1,10 +1,11 @@
 using Meitou.Data.Parity;
+using Meitou.Data.World;
 using Meitou.Simulation.Player;
 
 namespace Meitou.Simulation.Replication.Hub;
 
 /// <summary>
-/// What bounds the replication hub (docs/replication.md "Transport and fan-out"). How often it sends is <see cref="ServerScaling.SendTicks"/>.
+/// What bounds the replication hub (docs/replication.md "Transport and fan-out"). How often it sends is <see cref="ServerScaling.SendRate"/>.
 /// </summary>
 public sealed record HubSettings
 {
@@ -76,7 +77,7 @@ public sealed record HubSettings
     /// <summary>
     /// The threads a send's encode runs on beside the world's ticks (1 encodes on one).
     /// </summary>
-    public int EncodeThreads { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+    public int EncodeThreads { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
 
     /// <summary>
     /// The mode the roster is put in before the first remote seat joins (null: left as it is). Applied only while the host holds the only seat.
@@ -95,10 +96,20 @@ public sealed record HubSettings
     public bool NoPlayerShops { get; init; }
 
     /// <summary>
+    /// The least time between two feedback saves of one player (capturing a save holds the world for a moment, for every player).
+    /// </summary>
+    public TimeSpan FeedbackSaveInterval { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
     /// The mods this server runs (docs/replication.md "Mod parity"): a hello whose mod manifest hash is not this one's is refused with the manifest, so
     /// the client can show what differs. Null (the default: tests, the bots' own hub) checks nothing.
     /// </summary>
     public ModParityManifest? ModParity { get; init; }
+
+    /// <summary>
+    /// The Steam account of an in-game Steam server, for its token-authenticated loopback host only.
+    /// </summary>
+    internal ulong LocalSteamId { get; init; }
 
     /// <summary>
     /// The host token: the connection that proves it with <see cref="Protocol.ClientMessage.HostAuth"/> is the host's (saves, loads, the mode, kicks).
@@ -124,15 +135,27 @@ public sealed record HubSettings
     public string? ModerationFile { get; init; }
 
     /// <summary>
-    /// How far a Local chat message carries (docs/replication.md "Chat"): a player hears it when a living character of their faction stands within
-    /// this horizontal distance of the speaker, in world units.
+    /// How far a Local chat message carries (docs/replication.md "Chat", <c>--chat-local-radius</c>): a player hears it when a living character of
+    /// their faction stands within this horizontal distance of the speaker, in world units; by default the camera leash's
+    /// (<see cref="KenshiCamera.LeashRadius"/>).
     /// </summary>
-    public float ChatLocalRadius { get; init; } = LocalRange;
+    public float ChatLocalRadius { get; init; } = KenshiCamera.LeashRadius;
 
     /// <summary>
-    /// Horizontal distance for nearby clan tags and the default Local chat audience, in world units.
+    /// The longest <see cref="ChatLocalRadius"/> a server is given (<c>--chat-local-radius</c>).
+    /// </summary>
+    public const float MostChatLocalRadius = 100_000;
+
+    /// <summary>
+    /// Horizontal distance for nearby clan tags, in world units.
     /// </summary>
     public const float LocalRange = 1000;
+
+    /// <summary>
+    /// Whether players with a Meitou-grade weapon in any of their characters' inventories have their name highlighted yellow in chat with an
+    /// explanatory tooltip (docs/replication.md "Chat"; on by default, off with <c>--no-meitou-chat-highlight</c>).
+    /// </summary>
+    public bool MeitouChatHighlight { get; init; } = true;
 
     /// <summary>
     /// The most chat messages a player may send at once before the rate holds them back (<see cref="ChatRefill"/> gives one back).
@@ -143,4 +166,24 @@ public sealed record HubSettings
     /// How long a player waits for each chat message the rate gives back after a burst.
     /// </summary>
     public TimeSpan ChatRefill { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Whether proximity voice chat is enabled on this hub (on by default, off with <c>--no-voice</c>).
+    /// </summary>
+    public bool VoiceEnabled { get; init; } = true;
+
+    /// <summary>
+    /// How far proximity voice chat carries from the speaker, in world units (<c>--voice-radius</c>; default <see cref="ServerScaling.DefaultVoiceRadius"/>).
+    /// </summary>
+    public float VoiceRadius { get; init; } = ServerScaling.DefaultVoiceRadius;
+
+    /// <summary>
+    /// The most voice packets a player may burst at once before the rate limiter drops excess frames.
+    /// </summary>
+    public int VoiceBurst { get; init; } = 75;
+
+    /// <summary>
+    /// How many voice packets a second the rate limiter refills per player (50 pps at 20 ms frames, plus headroom for jitter).
+    /// </summary>
+    public double VoiceRatePerSecond { get; init; } = 60;
 }

@@ -94,6 +94,26 @@ public sealed record BuildingSnapshot(
     public bool Public { get; init; } = true;
 
     /// <summary>
+    /// Marked for public use (<see cref="BuildSite.PublicUse"/>): every faction's characters may use it.
+    /// </summary>
+    public bool PublicUse { get; init; }
+
+    /// <summary>
+    /// Four-tier entry privacy (<see cref="BuildSite.EntryAccess"/>).
+    /// </summary>
+    public Data.Gameplay.AccessTier EntryAccess { get; init; } = Data.Gameplay.AccessTier.Public;
+
+    /// <summary>
+    /// Four-tier usage privacy for storages and crafting stations (<see cref="BuildSite.UseAccess"/>).
+    /// </summary>
+    public Data.Gameplay.AccessTier UseAccess { get; init; } = Data.Gameplay.AccessTier.Private;
+
+    /// <summary>
+    /// Four-tier trade privacy for shop counters (<see cref="BuildSite.TradeAccess"/>).
+    /// </summary>
+    public Data.Gameplay.AccessTier TradeAccess { get; init; } = Data.Gameplay.AccessTier.Public;
+
+    /// <summary>
     /// The name of the town it belongs to: the player's outpost, or a world town's for a building of a town (see <see cref="Public"/>).
     /// </summary>
     public string? TownName { get; init; }

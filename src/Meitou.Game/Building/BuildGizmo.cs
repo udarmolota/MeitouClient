@@ -242,7 +242,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
     public Vector3 DragDeltaVector { get; private set; }
 
     /// <summary>
-    /// True while the current drag is clamped by <see cref="PlayerInterface.LimitBuildMoveDistance"/>.
+    /// True while the current drag is clamped by <see cref="PlayerInterface.BuildMovesLimited"/>.
     /// </summary>
     public bool MoveLimitReached { get; private set; }
 
@@ -637,7 +637,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
         if (_dragOriginGhost is { } before && (DragPosition != _dragOriginPos || DragRotation != _dragOriginRot))
             build.RecordQueueMove(SelectedQueuedIndex, before, build.BuildQueue[SelectedQueuedIndex]);
 
-        return _dragFloor is null ? "Outdoors" : "Indoors";
+        return _dragFloor is null || !_dragFloor.Covered ? "Outdoors" : "Indoors";
     }
 
     /// <summary>
@@ -649,14 +649,15 @@ internal sealed class BuildGizmo(PlayerInterface player)
         bool furniture = build.DataOf(site.Record) is { } data && IsFurnitureRecord(data, site.Parent);
         int floor = furniture ? _dragFloor?.Floor ?? site.Floor : site.Floor;
         string? parent = furniture ? _dragFloor?.Parent ?? site.Parent : site.Parent;
-        if (DragPosition != site.Position || DragRotation != site.Rotation || floor != site.Floor || parent != site.Parent)
+        bool outside = furniture && _dragFloor is not null ? !_dragFloor.Covered : site.Outside;
+        if (DragPosition != site.Position || DragRotation != site.Rotation || floor != site.Floor || parent != site.Parent || outside != site.Outside)
         {
             build.RecordSiteMove(site.Id, site.Position, site.Rotation, site.Floor, site.Parent, site.Outside,
-                DragPosition, DragRotation, floor, parent, site.Outside);
+                DragPosition, DragRotation, floor, parent, outside);
         }
 
-        player.Say(new MoveBuilding(site.Id, DragPosition, DragRotation, floor, parent, site.Outside) { Tick = player.Session.CommandTick });
-        return parent is null ? "Outdoors" : "Indoors";
+        player.Say(new MoveBuilding(site.Id, DragPosition, DragRotation, floor, parent, outside) { Tick = player.Session.CommandTick });
+        return parent is null || outside ? "Outdoors" : "Indoors";
     }
 
     /// <summary>
@@ -723,7 +724,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
         }
 
         MoveLimitReached = false;
-        if (player.LimitBuildMoveDistance && !player.LevelEditorPanel.LevelBuild
+        if (player.BuildMovesLimited && !player.LevelEditorPanel.LevelBuild
             && MoveLimitOrigin(build) is { } originAnchor)
         {
             next = ClampToHalfBuildingSize(next, originAnchor, info.BoundsSize, out bool clamped);
@@ -1039,7 +1040,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
         var state = DragFailure == PlacementFailure.None || player.LevelEditorPanel.LevelBuild
             ? WorldObjectRenderer.GhostState.Valid
             : WorldObjectRenderer.GhostState.Invalid;
-        draws.Add(new(host.Parts(recordId), BuildMode.World(DragPosition, DragRotation), state));
+        draws.Add(new(host.PartsAt(recordId, DragPosition), BuildMode.World(DragPosition, DragRotation), state));
     }
 
     /// <summary>
@@ -1119,7 +1120,7 @@ internal sealed class BuildGizmo(PlayerInterface player)
     {
         BuildingSnapshot? site = null;
         float siteT = float.MaxValue;
-        if (build.PickSiteAt(pixel) is { } siteHit && IsMovableFurniture(build, siteHit.Site))
+        if (build.PickPieceAt(pixel) is { } siteHit && IsMovableFurniture(build, siteHit.Site))
             (site, siteT) = (siteHit.Site, siteHit.T);
 
         BuildingPlacement? level = null;
@@ -1147,13 +1148,19 @@ internal sealed class BuildGizmo(PlayerInterface player)
     }
 
     /// <summary>
+    /// Whether <paramref name="site"/> is a movable player-owned site (not a level ruin, destroyed, stowed, or carried); shared by
+    /// <see cref="IsMovableFurniture"/> and <see cref="Editor.LevelTransformWindow"/>.
+    /// </summary>
+    internal static bool CanRelocateSite(BuildingSnapshot site, int viewerFaction) =>
+        site.LevelPlacement is null && !site.Destroyed && !site.Stowed && site.Carrier is null && site.Owner == viewerFaction;
+
+    /// <summary>
     /// Whether <paramref name="site"/> can be selected and moved with the gizmo: in normal build mode, only already-placed player furniture; in
     /// Level Editor Buildings mode, any already-placed player building (houses, towers, walls, gates, half-built sites, or furniture).
     /// </summary>
     public bool IsMovableFurniture(BuildMode build, BuildingSnapshot site)
     {
-        if (site.LevelPlacement is not null || site.Destroyed || site.Stowed || site.Carrier is not null) return false;
-        if (site.Owner != player.Viewer.Faction) return false;
+        if (!CanRelocateSite(site, player.Viewer.Faction)) return false;
         if (build.DataOf(site.Record) is not { } data) return false;
         return player.LevelEditorPanel.LevelBuild || IsFurnitureRecord(data, site.Parent);
     }

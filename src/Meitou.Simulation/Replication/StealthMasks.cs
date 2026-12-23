@@ -11,7 +11,9 @@ namespace Meitou.Simulation.Replication;
 /// <see cref="AggroSystem"/> keeps no spot meter between them, <c>SameSide</c>), or when one of its characters has the sneaker spotted: the sneaker's
 /// watcher list (<see cref="CharacterCold.Watchers"/>, the entries of the last <see cref="AggroSystem.WatcherSeconds"/> seconds, kept for a looker that is
 /// not carried) names a looker of that faction at <see cref="StealthExposure.Detected"/>, which is the spot meter full (a looker that only
-/// <see cref="StealthExposure.Noticed"/> it has not seen it yet). The raw meter is not read: it stays full for minutes once the sneaker is out of view.
+/// <see cref="StealthExposure.Noticed"/> it has not seen it yet). That entry is the look's verdict: a human clan's looker spots another clan's sneaker
+/// through the meter as an NPC does, its squad's shared sightings left out, so the faction sees it while one of its characters does (and the list's
+/// last seconds). The raw meter is not read: it stays full for minutes once the sneaker is out of view.
 /// A faction that is not on the sneaker's side gets the record without its <see cref="CharacterSnapshot.Stealth"/>, <see cref="CharacterSnapshot.Light"/>
 /// and <see cref="CharacterSnapshot.Watchers"/>: those are the sneaker's own side's.
 /// </summary>
@@ -50,18 +52,19 @@ internal sealed class StealthMasks
     /// </summary>
     public static StealthMasks Find(ReplicationParts parts)
     {
-        var sneakers = new List<Sneaker>();
+        List<Sneaker>? sneakers = null;
         var world = parts.World;
+        var table = world.Characters;
 
-        foreach (var c in parts.Characters)
+        foreach (int slot in table.Slots(ColdColumn.Player))
         {
-            if (!IsMasked(c) || world.Characters.Cold(c.Id.Slot) is not { } cold) continue;
+            if (parts.Character(slot) is not { } c || !IsMasked(c) || table.Cold(slot) is not { } cold) continue;
 
             var side = SideOf(world, parts.Relations, cold);
-            sneakers.Add(new Sneaker(c, side, Spotters(world, cold, side)));
+            (sneakers ??= []).Add(new Sneaker(c, side, Spotters(world, cold, side)));
         }
 
-        return sneakers.Count == 0 ? None : new StealthMasks(sneakers);
+        return sneakers is null ? None : new StealthMasks(sneakers);
     }
 
     /// <summary>
@@ -89,7 +92,7 @@ internal sealed class StealthMasks
     }
 
     /// <summary>
-    /// The human factions on <paramref name="cold"/>'s side: its own and the ones allied to it.
+    /// The human factions on <paramref name="cold"/>'s side: its own, permanent allies, and temporary coalition mates.
     /// </summary>
     static List<int> SideOf(World world, FactionRelations? relations, CharacterCold cold)
     {
@@ -97,7 +100,7 @@ internal sealed class StealthMasks
 
         foreach (var faction in world.Players.Factions)
         {
-            if (faction.Index == cold.Faction || relations?.Treaty(faction.Index, cold.Faction) == FactionTreaty.Allied) side.Add(faction.Index);
+            if (faction.Index == cold.Faction || relations?.IsTacticalAlly(faction.Index, cold.Faction) == true) side.Add(faction.Index);
         }
 
         return side;

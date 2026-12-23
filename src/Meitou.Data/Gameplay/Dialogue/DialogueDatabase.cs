@@ -443,12 +443,18 @@ public sealed class DialogueSet
     int _trades;
 
     /// <summary>
+    /// Whether the set has a line for any sight event (<see cref="DialogueEvents.Sight"/>), once known: 0 unknown, 1 no, 2 yes.
+    /// </summary>
+    int _hasSightLines;
+
+    /// <summary>
     /// A set of the roots per event and the package ids.
     /// </summary>
     internal DialogueSet(Dictionary<int, IReadOnlyList<DialogueNode>> byEvent, IReadOnlySet<string> packages)
     {
         ByEvent = byEvent;
         Packages = packages;
+        HasPlayerTalk = byEvent.TryGetValue(DialogueEvents.PlayerTalkToMe, out var talk) && talk.Count > 0;
     }
 
     /// <summary>
@@ -460,6 +466,11 @@ public sealed class DialogueSet
     /// The DIALOGUE_PACKAGEs the character has, with every <c>inheritsFrom</c> ancestor (Unfinished ones left out).
     /// </summary>
     public IReadOnlySet<string> Packages { get; }
+
+    /// <summary>
+    /// Whether the set has at least one root for <see cref="DialogueEvents.PlayerTalkToMe"/>.
+    /// </summary>
+    public bool HasPlayerTalk { get; }
 
     /// <summary>
     /// The roots of event <paramref name="ev"/>, best first; empty when none.
@@ -481,6 +492,31 @@ public sealed class DialogueSet
                 _trades = For(DialogueEvents.PlayerTalkToMe).Any(Walk) ? 2 : 1;
             }
             return _trades == 2;
+        }
+    }
+
+    /// <summary>
+    /// Whether the set has at least one root line for any sight event (<see cref="DialogueEvents.Sight"/>), cached on first read.
+    /// </summary>
+    public bool HasSightLines
+    {
+        get
+        {
+            if (_hasSightLines == 0)
+            {
+                bool found = false;
+                foreach (int ev in DialogueEvents.Sight)
+                {
+                    if (For(ev).Count == 0) continue;
+
+                    found = true;
+                    break;
+                }
+
+                _hasSightLines = found ? 2 : 1;
+            }
+
+            return _hasSightLines == 2;
         }
     }
 

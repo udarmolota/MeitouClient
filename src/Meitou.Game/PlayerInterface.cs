@@ -62,17 +62,51 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// <summary>
     /// Whether <paramref name="c"/> is one of the viewer's own characters, as <see cref="Simulation.Player.PlayerFaction.Includes"/> rules it: a player
     /// character of the viewer's faction, or of a faction no player plays while the viewer plays the first (the host's). Another clan's characters are
-    /// player characters too, but not the viewer's.
+    /// player characters too, but not the viewer's. Allocates nothing: every character's HUD and feed asks it every frame.
     /// </summary>
     internal bool IsViewers(Simulation.CharacterSnapshot c)
     {
         if (!c.IsPlayer) return false;
-        if (c.Faction == Viewer.Faction) return true;
 
-        var players = Session.CurrentSnapshot.Players;
-        bool viewerFirst = !players.Any(p => p.Seat == 0 && p.Faction != Viewer.Faction);
-        return viewerFirst && players.All(p => p.Faction != c.Faction);
+        var snapshot = Session.CurrentSnapshot;
+        int viewer = snapshot.Viewer.Faction;
+        if (c.Faction == viewer) return true;
+
+        return PlaysFirst(snapshot.Players, viewer) && !IsPlayed(snapshot.Players, c.Faction);
     }
+
+    /// <summary>
+    /// Whether <paramref name="faction"/> plays the first seat (the host's): no seat 0 of <paramref name="players"/> is of another faction.
+    /// </summary>
+    static bool PlaysFirst(IReadOnlyList<Simulation.Factions.SeatListing> players, int faction)
+    {
+        for (int i = 0; i < players.Count; i++)
+        {
+            if (players[i].Seat == 0 && players[i].Faction != faction) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a seat of <paramref name="players"/> plays <paramref name="faction"/>.
+    /// </summary>
+    static bool IsPlayed(IReadOnlyList<Simulation.Factions.SeatListing> players, int faction)
+    {
+        for (int i = 0; i < players.Count; i++)
+        {
+            if (players[i].Faction == faction) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the viewer may select <paramref name="c"/>: one of their own characters (<see cref="IsViewers"/>), or any non-player character while
+    /// the admin "Control NPCs" cheat is on.
+    /// </summary>
+    internal bool MaySelect(Simulation.CharacterSnapshot c) =>
+        IsViewers(c) || (Viewer.ControlNpcs && Session.MayCheat && !c.IsPlayer);
 
     /// <summary>
     /// Whether a right click teleports instead of walking: the faction's debug "Move instantly" is on and this session may cheat (in coop a seat that is
@@ -235,6 +269,19 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The biome banner (docs/game/ui-screens.md "Biome banner", MainBarGUI::vfunc_10).
     /// </summary>
     internal BiomeBanner BiomeBanner => field ??= new(this);
+
+    /// <summary>
+    /// The multiplayer banner of the player shops in the town the viewer's characters entered.
+    /// </summary>
+    internal TownShopsNotice TownShops => field ??= new(this);
+    /// <summary>
+    /// Player-to-player pick-up offer formatting, commands and Faithful HUD banner.
+    /// </summary>
+    internal CarryOfferBanner CarryOffers => field ??= new(this);
+    /// <summary>
+    /// The shop sign picker of a shop counter's panel.
+    /// </summary>
+    internal Building.ShopSignPicker ShopSignPicker => field ??= new(this);
     /// <summary>
     /// The low video memory warning at the screen's top left edge.
     /// </summary>
@@ -276,6 +323,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     internal DebugResearchWindow ResearchWindow => field ??= new(this);
     /// <summary>
+    /// The debug menu's Faction relations window (docs/game/ui-input.md "Faction relations window", Meitou only).
+    /// </summary>
+    internal DebugRelationsEditor RelationsEditor => field ??= new(this);
+    /// <summary>
     /// The game database loaded by the client scene (available on both host and replica clients), for browsing tradeable items and records.
     /// </summary>
     internal Func<Data.GameDatabase?>? GameDb { get; set; }
@@ -311,9 +362,19 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     internal Multiplayer.ChatBox Chat => field ??= new(this);
 
     /// <summary>
+    /// Proximity voice chat on a server (docs/replication.md "Proximity voice chat").
+    /// </summary>
+    internal Multiplayer.VoiceChat Voice => field ??= new(this);
+
+    /// <summary>
     /// The server's greeting, shown in a message box after joining.
     /// </summary>
     internal Multiplayer.MotdPrompt Motd => field ??= new(this);
+
+    /// <summary>
+    /// A moderator's warning, shown until the player confirms it.
+    /// </summary>
+    internal Multiplayer.WarningPrompt Warning => field ??= new(this);
 
     /// <summary>
     /// The offer of a new clan to a player whose faction has nobody left.
@@ -324,6 +385,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The chat's panel in the Faithful UI.
     /// </summary>
     internal Multiplayer.FaithfulChatPanel ChatPanel => field ??= new(this);
+    /// <summary>
+    /// The proximity voice chat status panel in the Faithful UI.
+    /// </summary>
+    internal Multiplayer.FaithfulVoiceHud VoicePanel => field ??= new(this);
     /// <summary>
     /// The standalone multiplayer trade window and Faithful HUD trade deal notification widget (docs/simulation.md "Multiplayer trade").
     /// </summary>
@@ -360,6 +425,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The world map (Overview's MAP tab), after the original's MapScreen (docs/game/ui-screens.md "Map").
     /// </summary>
     internal WorldMap WorldMap => field ??= new(this);
+    /// <summary>
+    /// In-game Alt + click-drag tactical ping menu, screen-space VFX, and ping SFX (<see cref="Ui.TacticalPingOverlay"/>).
+    /// </summary>
+    internal TacticalPingOverlay TacticalPings => field ??= new(this);
     /// <summary>
     /// Trading (docs/simulation.md "Trade", docs/game/ui-screens.md section 6), shown while the world publishes a trade (TradeView), the same in both
     /// UI modes.
@@ -427,8 +496,14 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// <paramref name="distance"/>: what lies inside, behind or below it is not pointed at. <paramref name="drawn"/>: the target is drawn wherever it
     /// stands (a character), so one in the open on a closed building's roof is not hidden (<see cref="WorldPicking.ClosedBuildingHit"/>).
     /// </summary>
-    internal bool Hidden((Vector3 Origin, Vector3 Direction) ray, float distance, bool drawn = false) =>
-        Picking.ClosedBuildingHit?.Invoke(ray.Origin, ray.Direction, distance, drawn) is not null
+    internal bool Hidden((Vector3 Origin, Vector3 Direction) ray, float distance, bool drawn = false) => Hidden(ray, distance, drawn, false);
+
+    /// <summary>
+    /// <see cref="Hidden((Vector3, Vector3), float, bool)"/>, where with <paramref name="ownInside"/> the target is the player's own, so a closed
+    /// building that holds it does not hide it (<see cref="WorldPicking.ClosedBuildingHit"/>).
+    /// </summary>
+    bool Hidden((Vector3 Origin, Vector3 Direction) ray, float distance, bool drawn, bool ownInside) =>
+        Picking.ClosedBuildingHit?.Invoke(ray.Origin, ray.Direction, distance, drawn, ownInside) is not null
             || Picking.ShownInteriorHit?.Invoke(ray.Origin, ray.Direction, distance) is not null;
 
     /// <summary>
@@ -437,6 +512,13 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     internal bool Obscured((Vector3 Origin, Vector3 Direction) ray, float distance, bool drawn = false) =>
         Hidden(ray, distance, drawn) || Picking.Blocked(ray, distance);
+
+    /// <summary>
+    /// <see cref="Obscured"/> for the player's own site: a closed building it stands in does not hide it, as the original takes what stands inside a
+    /// whole-shown interior of the player's (furniture in a house nobody is in, #3042).
+    /// </summary>
+    internal bool ObscuredOwn((Vector3 Origin, Vector3 Direction) ray, float distance) =>
+        Hidden(ray, distance, false, true) || Picking.Blocked(ray, distance);
 
     /// <summary>
     /// The HUD's height at the bottom of the screen, pixels.
@@ -563,6 +645,23 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     public bool LimitBuildMoveDistance { get; set; } = true;
 
     /// <summary>
+    /// Whether the game plays on a server (one it joined or hosts): the world is the server's, so the settings that set the world are the
+    /// server's too (<see cref="Settings.HostRuledRows"/>).
+    /// </summary>
+    internal bool PlaysOnServer => HostMenu.Connection is not null;
+
+    /// <summary>
+    /// Whether the server this client plays on limits building moves whatever <see cref="LimitBuildMoveDistance"/> says
+    /// (<see cref="Simulation.Session.WorldRules.LimitBuildingMoves"/>).
+    /// </summary>
+    internal bool ServerLimitsBuildMoves => Session.CurrentSnapshot.Rules.LimitBuildingMoves;
+
+    /// <summary>
+    /// Whether the build gizmo holds a building's move to half its size: the local setting or the server's rule.
+    /// </summary>
+    internal bool BuildMovesLimited => LimitBuildMoveDistance || ServerLimitsBuildMoves;
+
+    /// <summary>
     /// A selected building's own window opens above the information panel extended, and follows its ^ button, instead of over its state lines
     /// (<see cref="UserConfig.FixBuildingWindowClear"/>); off, it sits above the collapsed panel as in the original.
     /// </summary>
@@ -589,6 +688,16 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The original's <c>Show names</c> option (<c>FUN_1406e2fd0</c>): off, the name tag keeps only its icons.
     /// </summary>
     public bool ShowNames { get; set; } = true;
+
+    /// <summary>
+    /// The mods line at the bottom of an item tooltip and a building description (<see cref="UserConfig.ShowModInformation"/>).
+    /// </summary>
+    public bool ShowModInformation { get; set; } = true;
+
+    /// <summary>
+    /// Draws the world road network overlay over the terrain in normal view (<see cref="UserConfig.ShowWorldRoads"/>).
+    /// </summary>
+    public bool ShowWorldRoads { get; set; }
 
     /// <summary>
     /// How far horizontally from the viewer's living characters another clan's overhead name tags show in multiplayer
@@ -643,6 +752,18 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     public bool RotationMarker { get; set; } = true;
 
+    /// <summary>
+    /// The `Box select inspects` option (<see cref="UserConfig.BoxSelectInspects"/>, Meitou only): a box with none of the player's characters in it
+    /// shows another faction's character in it in the HUD panels, as a click on it does.
+    /// </summary>
+    public bool BoxSelectInspects { get; set; } = true;
+
+    /// <summary>
+    /// The `Attack move` option (<see cref="UserConfig.AttackMove"/>, Meitou only): a right click on the ground with the Attack move key held is an
+    /// attack move (<see cref="Simulation.MoveOrder.Attack"/>).
+    /// </summary>
+    public bool AttackMove { get; set; } = true;
+
     #endregion
 
     #region Messages
@@ -678,6 +799,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (box is null || !ReferenceEquals(Frontend.PendingConfirmation, box)) return;
 
         Frontend.PendingConfirmation = null;
+        ScrollBars.ForgetView("message");
         FaithfulScreens.Close("message");
         UpdateMenuPause();
     }
@@ -693,13 +815,14 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     internal bool HostsServer => MultiplayerDialog.Joins?.HostsServer == true;
 
     /// <summary>
-    /// A confirmation box: <paramref name="action"/> on <paramref name="yes"/>, an optional middle button, and <paramref name="cancel"/>.
+    /// A confirmation box: <paramref name="action"/> on <paramref name="yes"/>, an optional middle button, and <paramref name="cancel"/>;
+    /// <paramref name="large"/>: drawn bigger (<see cref="FrontendScreens.Confirmation.Large"/>).
     /// </summary>
     internal void Confirm(string title, string text, Action action, string yes = "YES",
-        (string Caption, Action Act)? middle = null, string cancel = "CANCEL")
+        (string Caption, Action Act)? middle = null, string cancel = "CANCEL", bool large = false)
     {
         Frontend.PendingConfirmation = new(TitleMenu.UpperTr(title), Loc.Tr(text), action, TitleMenu.UpperTr(yes),
-            middle is { } m ? (TitleMenu.UpperTr(m.Caption), m.Act) : null, TitleMenu.UpperTr(cancel));
+            middle is { } m ? (TitleMenu.UpperTr(m.Caption), m.Act) : null, TitleMenu.UpperTr(cancel)) { Large = large };
         FaithfulScreens.Open("message");
     }
 
@@ -709,9 +832,9 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// calling <paramref name="confirm"/>.
     /// </summary>
     internal void PromptText(string title, string hint, string placeholder, string initial, int maxLength, Action<string> confirm,
-        string ok, string cancel, (string Caption, Action Act)? middle = null)
+        string ok, string cancel, (string Caption, Action Act)? middle = null, Title.MessagePalette? palette = null)
     {
-        var input = new Title.MessageTextInput(hint, placeholder, initial, maxLength);
+        var input = new Title.MessageTextInput(hint, placeholder, initial, maxLength, palette);
         Frontend.PendingConfirmation = new(title, "", () => confirm(input.Text), ok, middle, cancel) { TextInput = input };
         FaithfulScreens.Open("message");
         FaithfulScreens.SetText("message", Title.MessageTextInput.Box, initial);
@@ -730,6 +853,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// Kenshi_UI.png, decoded on first use (<see cref="UiAtlas"/>).
     /// </summary>
     RgbaImage? _uiAtlas;
+
+    /// <summary>
+    /// Last resolved path tried by <see cref="UiAtlas"/>, so an unreadable atlas is not decoded again each frame.
+    /// </summary>
+    string? _uiAtlasPath;
+
     /// <summary>
     /// The stats panel's labels (MARTIAL ARTS, STRENGTH, ...): the ink of the painted-text template, grey in the base game and a UI mod's colour
     /// when it recolours that template (docs/game/ui-screens.md).
@@ -742,12 +871,17 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     internal RgbaImage? UiAtlas()
     {
         if (_uiAtlas is not null || UiResolve?.Invoke("Kenshi_UI.png") is not { } path) return _uiAtlas;
+        if (string.Equals(_uiAtlasPath, path, StringComparison.Ordinal)) return null;
+
+        _uiAtlasPath = path;
+
         try
         {
             return _uiAtlas = TextureLoader.LoadFile(path, allMips: false).Levels[0];
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException)
+        catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or OutOfMemoryException)
         {
+            Console.Error.WriteLine($"ui        Kenshi_UI.png did not load ({e.Message})");
             return null;
         }
     }
@@ -802,8 +936,10 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         Width = width;
         Height = height;
         BiomeBanner.PollBiome();
+        TownShops.Poll();
         MessageRoller.PollNotice();
         Chat.Poll();
+        Warning.Poll();
         Motd.Poll();
         RestartOffer.Poll();
         CharacterEditor.PollStarter();
@@ -868,6 +1004,11 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         public float? Fill { get; init; }
 
         /// <summary>
+        /// Fraction of an offer's lifetime left for the Meitou UI's countdown strip.
+        /// </summary>
+        public float OfferRemaining { get; init; }
+
+        /// <summary>
         /// The argument a button line's action gets (null: none).
         /// </summary>
         public string? Argument { get; init; }
@@ -877,6 +1018,24 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         /// <see cref="Value"/>, its light lit and caption bright while true (MyGUI's selected state).
         /// </summary>
         public bool? Switched { get; init; }
+
+        /// <summary>
+        /// The item the line names: its full item tooltip, the one its inventory cell shows, in place of <see cref="Tooltip"/>
+        /// (<see cref="AddLines"/>).
+        /// </summary>
+        public InventoryItemView? Item { get; init; }
+
+        /// <summary>
+        /// Optional dropdown choices for Meitou UI (<see cref="Ui.Hud.BuildingInspector"/>): when set, renders a dropdown with a little arrow
+        /// instead of a plain toggle button; selecting index <c>i</c> runs <see cref="Action"/> with argument <c>i</c>. Faithful UI continues to
+        /// draw a cycling button.
+        /// </summary>
+        public string[]? DropdownOptions { get; init; }
+
+        /// <summary>
+        /// Currently selected index in <see cref="DropdownOptions"/> (-1 when not a dropdown).
+        /// </summary>
+        public int DropdownSelected { get; init; } = -1;
 
         /// <summary>
         /// The line's tooltip user strings (the HUD's Fixed tooltip), null for none; a text tooltip wins over rows.
@@ -916,6 +1075,15 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     }
 
     /// <summary>
+    /// The tooltip user strings of a line naming <paramref name="item"/>: its full item tooltip, kept under <paramref name="key"/>.
+    /// </summary>
+    Dictionary<string, string> ItemTipProperties(string key, InventoryItemView item)
+    {
+        TooltipRuntime.ItemTips[key] = Ui.TooltipRuntime.ItemTip.Of(item);
+        return new() { [Ui.TooltipRuntime.ItemTipKey] = key };
+    }
+
+    /// <summary>
     /// Adds a text panel's lines over the arranged widget <paramref name="panel"/>: one row per line from <paramref name="top"/> down, the label
     /// from 3 % of the width, the value right-aligned to 96 %; the value takes <paramref name="valueFont"/> at <paramref name="valuePixels"/> when
     /// given. With <paramref name="view"/> (a scrolled panel's, <see cref="Ui.StatsTextScroll"/>) the rows lie across it and are cut to it. With
@@ -936,7 +1104,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         for (int i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
-            var tipProperties = line.TipProperties;
+            var tipProperties = line.Item is { } item ? ItemTipProperties($"{panel}-item-{i}", item) : line.TipProperties;
             // A DatapanelGUI's lines stand on whole pixels, down and across (FUN_1406f9ab0).
             float rowTop = tops?[i] ?? i * rowHeight;
             var row = new UiRect(area.X, area.Y + top + rowTop, area.Width, rowHeight);
@@ -1256,6 +1424,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// The host's camera flight to a double-clicked squad member (Advanced settings "Character flights"); false: centre on it at once.
     /// </summary>
     public Func<CharacterId, bool>? FlyTo { get; set; }
+
+    /// <summary>
+    /// The host's camera flight to a world position (e.g. a house listed on the Market tab); false: place the camera there at once.
+    /// </summary>
+    public Func<Vector3, bool>? FlyToPosition { get; set; }
+
     /// <summary>
     /// A third press (a single one while the flight to that member is under way): the host ends the flight on it at once.
     /// </summary>
@@ -1282,10 +1456,11 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     }
 
     /// <summary>
-    /// Orders the selected characters to walk to <paramref name="target"/>; <paramref name="queued"/> adds it after their orders. With the debug
-    /// "Move instantly" on, the selected characters are teleported there instead (a player-issued move only: jobs and fights keep walking).
+    /// Orders the selected characters to walk to <paramref name="target"/>; <paramref name="queued"/> adds it after their orders, and
+    /// <paramref name="attack"/> makes it an attack move (<see cref="MoveOrder.Attack"/>). With the debug "Move instantly" on, the selected characters
+    /// are teleported there instead (a player-issued move only: jobs and fights keep walking).
     /// </summary>
-    public void Move(Vector3 target, bool queued)
+    public void Move(Vector3 target, bool queued, bool attack = false)
     {
         if (InstantMove)
         {
@@ -1293,14 +1468,21 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             return;
         }
 
-        Say(new MoveOrder([], target) { Tick = Session.CommandTick, Queued = queued });
+        Say(new MoveOrder([], target) { Tick = Session.CommandTick, Queued = queued, Attack = attack });
     }
 
     /// <summary>
-    /// A right press on a storage's Put or Take priority button in the building panel: the level goes down (Meitou's).
+    /// Whether a right click on the ground now is an attack move: the Attack move option is on and its key is held.
     /// </summary>
-    bool PriorityRightDown(Vector2 p) =>
-        UiVisible && MyGuiPresentation.HitTest(ArrangeUi(), p.X, p.Y) is { } c && BuildingSelection.PriorityRightClick(c.Action);
+    internal bool AttackMoveHeld => AttackMove && Session.Bindings.IsHeld(InputAction.AttackMove, Session.Input);
+
+    /// <summary>
+    /// A right press on a HUD button that takes one (Meitou's): a storage's Put or Take priority button in the building panel goes down a level,
+    /// and the orders panel's JOBS toggle turns every job off (<see cref="OrdersPanel.RightClick"/>).
+    /// </summary>
+    bool HudButtonRightDown(Vector2 p) =>
+        UiVisible && MyGuiPresentation.HitTest(ArrangeUi(), p.X, p.Y) is { } c
+            && (BuildingSelection.PriorityRightClick(c.Action) || OrdersPanel.RightClick(c.Action));
 
     /// <summary>
     /// Whether a <paramref name="button"/> press at <paramref name="p"/> passes the Meitou HUD by. Any press while a context menu is open: its rows,
@@ -1310,8 +1492,9 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     bool PressPassesHud(MouseButton button, Vector2 p)
     {
-        if (NativeFrontendDialogActive) return false;
+        if (NativeFrontendDialogActive || HudComposer?.EditOverlay.Active == true) return false;
         if (ContextMenuWindow.OpenMenu is not null) return true;
+        if (button == MouseButton.Left && UiVisible && InventoryWindows.Held is null && TutorialOverlayAt(ArrangeUi(), p) is not null) return true;
 
         return (button == MouseButton.Right || InventoryWindows.Held is not null) && PortraitBar.PortraitMemberAt(p) is not null;
     }
@@ -1328,6 +1511,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (button == MouseButton.Left && Formations.CancelPress()) return true;   // a formation drag's cancel: the selection stays
         if (button == MouseButton.Left && FeedbackPanel.FeedbackButtonDown(p)) return true;
         bool overPopup = OverPopupOverlay(p);
+
+        // The other buttons reach the key bindings as keys do (docs/game/ui-input.md, Mouse buttons); the players key, wherever the pointer is,
+        // also closes its window.
+        bool bindable = button is not (MouseButton.Left or MouseButton.Right);
+        if (bindable && UiVisible && PlayersKey(button)) return true;
+
         if (NativeMeitouHud)
         {
             if (HudComposerTakesPointer(p, overPopup) && !PressPassesHud(button, p))
@@ -1348,7 +1537,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (button == MouseButton.Right && !OverHud(p) && LevelEditorPanel.LevelClearAt(p)) return true;
         if (button == MouseButton.Right && !OverHud(p) && Build.BuildDiscard()) return true;
         if (button == MouseButton.Right && !OverHud(p) && Build.BuildPickUp(p)) return true;
-        if (button == MouseButton.Left) return LeftDown(p);
+        if (button == MouseButton.Left) return LeftDown(p, alt);
         if (!overPopup && button == MouseButton.Right && WorldMap.InventoryRightClick(p, shift)) return true;
         if (button == MouseButton.Right && ContextMenuWindow.CloseContextMenu()) return true;
         if (overPopup) return true;
@@ -1358,9 +1547,17 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         // release over it selects the member and focuses the camera on it, as the double click (FUN_140413d80, FUN_140415630,
         // docs/game/ui-input.md "Squad bar portraits").
         if (button == MouseButton.Right && PortraitBar.PortraitMemberAt(p) is { } member) return PortraitRightDown(p, member, shift);
-        if (button == MouseButton.Right && PriorityRightDown(p)) return true;
+        if (button == MouseButton.Right && HudButtonRightDown(p)) return true;
         if (button == MouseButton.Middle && UiVisible && WorldMap.MapPointerDown(p, MouseButton.Middle)) return true;
         if (button == MouseButton.Right && !OverHud(p)) return WorldRightDown(p, shift, ctrl, alt);
+        if (bindable && !UiEditing && !ModalOpen && !TitleOpen && !CharacterEditor.EditorOpen)
+        {
+            var held = InputBindings.Modifiers(ctrl, shift, alt);
+            if (UiVisible && Chat.Open(button)) return true;
+            if (UiVisible && WindowHotkey(button, held)) return true;
+            if (GameHotkeys.Trigger(button, shift, held)) return true;
+        }
+        if (button is MouseButton.Button4 or MouseButton.Button5) return false;
         return OverHud(p);
     }
 
@@ -1368,7 +1565,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// A left press past the HUD's own handlers: the interface, the debug world click, a ground item's label, the build mode, else the start of
     /// a selection drag; always taken.
     /// </summary>
-    bool LeftDown(Vector2 p)
+    bool LeftDown(Vector2 p, bool alt)
     {
         // An open menu takes no press: its rows act on the release, a press beside it does nothing (FUN_1407a7f10).
         if (ContextMenuWindow.OpenMenu is not null) return true;
@@ -1389,6 +1586,15 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         }
         if (LevelEditorPanel.LevelEditor && LevelEditorPanel.Transform.Press(p)) return true;
         if (Build.BuildClick()) return true;
+
+        // Alt + Left-click drag in the 3D world opens the radial tactical ping menu in multiplayer.
+        if (alt && TacticalPings.Available && !TitleOpen && !CharacterEditor.EditorOpen && !Build.Active && !WorldMap.MapTabShown
+            && Ray(p) is { } pingRay && Picking.MoveHit(pingRay.Origin, pingRay.Direction) is { } pingHit)
+        {
+            TacticalPings.BeginDrag(p, pingHit);
+            return true;
+        }
+
         _dragFrom = p;
         Dragging = false;
         return true;
@@ -1417,14 +1623,14 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     /// </summary>
     bool WorldRightDown(Vector2 p, bool shift, bool ctrl, bool alt)
     {
-        // Alt + right click on a downed or dead character: the nearest selected loots it (take all). Ctrl + right click: picks it up, or puts it
-        // down when a selected character carries it. A plain right click on one of your own downed characters that needs no first aid picks it up
-        // too (the original's quick right click). A ground item's name label (shown while Alt is held) is drawn over everything: a click on it is
-        // the item's, never the body lying beside it.
+        // Alt + right click on a downed or dead character, not a living one of the player's (TakesAll): the nearest selected loots it (take all).
+        // Ctrl + right click: picks it up, or puts it down when a selected character carries it. A plain right click on one of your own downed
+        // characters that needs no first aid picks it up too (the original's quick right click). A ground item's name label (shown while Alt is
+        // held) is drawn over everything: a click on it is the item's, never the body lying beside it.
         var downed = (alt || ctrl) && GroundItemPicks.LabelAt(p) is null ? Picking.PickDowned(p) : null;
-        if (alt && downed is { } loot && SelectedIds() is { Count: > 0 })
+        if (alt && downed is { } loot && TakesAll(loot) && SelectedIds() is { Count: > 0 })
             Say(new Simulation.Carrying.LootOrder([], loot) { Tick = Session.CommandTick });
-        else if (ctrl && downed is { } body && Selected().Where(c => c.Carrying == body).Select(c => c.Id).ToArray() is { Length: > 0 } carriers)
+        else if (ctrl && downed is { } body && OrderTakers().Where(c => c.Carrying == body).Select(c => c.Id).ToArray() is { Length: > 0 } carriers)
             Say(new Simulation.Carrying.PutDownOrder(carriers) { Tick = Session.CommandTick });
         else if (ctrl && downed is { } lift && SelectedIds() is { Count: > 0 })
             Say(new Simulation.Carrying.PickUpOrder([], lift) { Tick = Session.CommandTick });
@@ -1459,16 +1665,18 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (kind == WorldPicking.Picked.TownMachine && TownMachines.Press(p)) return;
         if (kind == WorldPicking.Picked.ModObject && ModPicks.Press(p)) return;
         if (kind is WorldPicking.Picked.None && ModPicks.GroundPress(p, shift)) return;
-        if (kind is WorldPicking.Picked.None && Formations.Press(p, shift)) return;
+        bool attack = AttackMoveHeld;
+        if (kind is WorldPicking.Picked.None && Formations.Press(p, shift, attack)) return;
         if (kind == WorldPicking.Picked.Rock && Furniture.RockPress(p)) return;
         if (kind is WorldPicking.Picked.Site or WorldPicking.Picked.None && Build.SitePress(p)) return;
         if (Ray(p) is { } ray && Picking.MoveHit(ray.Origin, ray.Direction) is { } hit)
         {
+            // An attack move is given once: steering would give plain moves after it.
             void MoveThere()
             {
-                Move(hit, shift);
-                MoveMarker.PlaceMarker(hit);
-                (Steering, _steerTarget, _steerTick) = (!shift, hit, Session.CommandTick);
+                Move(hit, shift, attack);
+                MoveMarker.PlaceMarker(hit, attack);
+                (Steering, _steerTarget, _steerTick) = (!shift && !attack, hit, Session.CommandTick);
             }
 
             if (!GroundMenuPress(p, hit, MoveThere)) MoveThere();
@@ -1547,9 +1755,9 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         var characters = Session.CurrentSnapshot.Characters;
         if (NearestTo(c, characters, o => selection.Count > 0 ? selection.Contains(o.Id) : IsViewers(o)) is not { } lead) return null;
 
-        // One character's order goes to the nearest selected that stands and is no animal (FUN_1407fae70). With only animals selected (the original's
-        // +0x268: no human among the selection) the click gives only the attack on a standing hostile.
-        var doer = NearestTo(c, characters, o => selection.Contains(o.Id) && !o.Down && !o.Animal)?.Id ?? default;
+        // One character's order goes to the nearest selected that stands and is no animal, a carried one's carrier in its place (FUN_1407fae70).
+        // With only animals selected (the original's +0x268: no human among the selection) the click gives only the attack on a standing hostile.
+        var doer = NearestTo(c, OrderTakers(selection), o => !o.Down && !o.Animal)?.Id ?? default;
         long tick = Session.CommandTick;
         bool give = selection.Count > 0 && characters.Any(o => selection.Contains(o.Id) && !o.Animal);
         bool animalsOnly = selection.Count > 0 && !give;
@@ -1564,6 +1772,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         // the Foraging animals job on a character.
         var loot = Do(() => SquadWindows.OrderOrJob(Data.Gameplay.Ai.TaskType.LootTarget, id,
             () => Say(new Simulation.Carrying.OpenLootOrder([], id) { Tick = tick })));
+        if (selection.Count > 0 && !IsViewers(lead) && c.Faction != lead.Faction)
+        {
+            if (down) return animalsOnly ? null : ("search", id, loot);
+            return ("attk", id, AttackClick(c, selection, lead, tick));
+        }
+
         if (!IsViewers(c) && PointerPanel.Hostile(c)) return HostileQuickOrder(c, selection, lead, doer, loot, animalsOnly);
         if (animalsOnly) return null;
         if (IsViewers(c))
@@ -1656,6 +1870,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     public void MouseMove(Vector2 p)
     {
         Mouse = p;
+        if (TacticalPings.Dragging)
+        {
+            TacticalPings.Move(p);
+            if (NativeMeitouHud) HudComposer!.MouseMove(p);
+            return;
+        }
         if (NativeMeitouHud) HudComposer!.MouseMove(p);
         if (LevelEditorPanel.Transform.Drag(p)) return;
         Production.QueuePointerMove(p);
@@ -1675,6 +1895,12 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     {
         Mouse = p;
         UiInput++;
+        if (button == MouseButton.Left && TacticalPings.Dragging)
+        {
+            TacticalPings.Release(p);
+            if (NativeMeitouHud) HudComposer!.MouseUp(button, p, shift);
+            return;
+        }
         if (NativeMeitouHud) HudComposer!.MouseUp(button, p, shift);
         if (button == MouseButton.Left) FeedbackPanel.FeedbackButtonUp(p);
         CharacterEditor.EditorPointerUp(button);
@@ -1694,7 +1920,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (button == MouseButton.Left && Build.BuildRelease()) return;
         if (button == MouseButton.Left)
         {
-            WorldMap.MapPickUp(p);
+            WorldMap.MapPickUp(p, shift);
             ItemsWindow.PointerUp(p);
             InventoryWindows.InventoryPointerUp(p);
             OrdersPanel.JobDragEnd(p);
@@ -1702,6 +1928,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             ClickHudControl(p);
             SquadWindows.SquadPointerUp(p, shift);
             CharactersWindow.PointerUp();
+            RelationsEditor.PointerUp();
             FaithfulScreens.PointerUp(p);
             UpdateMenuPause();
             WorldMap.MapDrag = null;
@@ -1733,9 +1960,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         if (Dragging)
         {
             Dragging = false;
-            var boxed = Picking.InBox(from, p);
-            Select(boxed, shift);
-            if (boxed.Count > 0) Inspect(CharacterId.None);
+            BoxRelease(from, p, shift);
         }
         else
         {
@@ -1772,12 +1997,42 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             }
             if (hit is null && other is null && BuildingSelection.DeselectBuildings)
                 BuildingSelection.SetBuilding(null);
-            if (other is null || Viewer.Mode != Simulation.Player.PlayerMode.FreeClans)
-                Select(hit is { } id ? new[] { id } : [], shift, toggle: true);
+            if (other is { } stranger)
+            {
+                InspectStranger(stranger, shift);
+                return;
+            }
 
-            if (other is { } stranger) Inspect(stranger);
-            else if (!shift || hit is not null) Inspect(CharacterId.None);
+            Select(hit is { } id ? new[] { id } : [], shift, toggle: true);
+            if (!shift || hit is not null) Inspect(CharacterId.None);
         }
+    }
+
+    /// <summary>
+    /// The end of a box select: the player's characters in the box are selected (Shift: added). A box with none of them but with another faction's
+    /// character shows the one nearest its centre in the HUD panels, as a click on it does, when Box select inspects is on.
+    /// </summary>
+    void BoxRelease(Vector2 from, Vector2 to, bool shift)
+    {
+        var boxed = Picking.InBox(from, to);
+        if (boxed.Count == 0 && BoxSelectInspects && Picking.StrangerInBox(from, to) is { } stranger)
+        {
+            InspectStranger(stranger, shift);
+            return;
+        }
+
+        Select(boxed, shift);
+        if (boxed.Count > 0) Inspect(CharacterId.None);
+    }
+
+    /// <summary>
+    /// Shows another faction's character in the HUD panels and keeps the squad's selection (a click or a box on it, docs/game/ui-screens.md
+    /// section 4).
+    /// </summary>
+    void InspectStranger(CharacterId stranger, bool shift)
+    {
+        if (Viewer.Mode != Simulation.Player.PlayerMode.FreeClans) Select([], shift, toggle: true);
+        Inspect(stranger);
     }
 
     /// <summary>
@@ -1788,10 +2043,19 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     bool DeadOwn(CharacterId id) => Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is { Body.Dead: true };
 
     /// <summary>
-    /// Whether the character is one of the player's that the player leads (a member of an independent squad is clicked as another faction's).
+    /// Whether Alt + right click on downed <paramref name="id"/> is the take-all (Meitou's binding): anyone's but a living one of the player's. The
+    /// original reads no Alt on a character click (<c>FUN_1407fb410</c>), so there the click stays the plain one (first aid, lift); a take-all would
+    /// butcher a downed animal of the player's by taking its death items (docs/game/animals.md "Death items", #2641).
+    /// </summary>
+    internal bool TakesAll(CharacterId id) =>
+        Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { } c || !IsViewers(c) || c.Body is { Dead: true };
+
+    /// <summary>
+    /// Whether the character is selectable by the viewer: one of the player's that the player leads (a member of an independent squad is clicked as
+    /// another faction's), or any non-player character while admin NPC control is on.
     /// </summary>
     bool Own(CharacterId id) =>
-        !Independent(id) && Session.CurrentSnapshot.Characters.Any(c => c.Id == id && IsViewers(c));
+        !Independent(id) && Session.CurrentSnapshot.Characters.Any(c => c.Id == id && MaySelect(c));
 
     /// <summary>
     /// Whether the character is in one of the player's squads the player does not lead (<see cref="WorldSnapshot.IndependentSquads"/>).
@@ -1903,7 +2167,20 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
     }
 
     /// <summary>
-    /// Drops the transient state of the mouse (a drag box, a steering right click): the world it belonged to is gone.
+    /// Flies the camera to <paramref name="position"/> (cutting there when a flight cannot run), stopping any character follow.
+    /// </summary>
+    internal void FocusPosition(Vector3 position)
+    {
+        if (FlyToPosition?.Invoke(position) == true) return;
+
+        var view = Session.Camera.Current;
+        Session.Camera.Place(new Vector2(position.X, position.Z), view.Yaw, view.Pitch, view.Distance, position.Y);
+        Follow = null;
+    }
+
+    /// <summary>
+    /// Drops the transient state of the mouse (a drag box, a steering right click) and the F10 switch "Teleport on map": the world it belonged to is
+    /// gone. A server's client does not offer that switch, so one left on in a game of the player's own would stay on there with no row to end it.
     /// </summary>
     public void Reset()
     {
@@ -1913,6 +2190,7 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
         Steering = false;
         Formations.Cancel();
         WorldMap.MapDrag = null;
+        WorldMap.DisarmMapPick();
         (InventoryWindows.Held, InventoryWindows.LiftPress, InventoryWindows.Lifting, InventoryWindows.HeldSerial) = (null, null, null, 0);
         InventoryWindows.Placed = null;
         _selectedFor = null;
@@ -1983,6 +2261,63 @@ sealed partial class PlayerInterface(ClientSession session, Func<float, float, f
             _selectedFor = snapshot;
         }
         return _selected;
+    }
+
+    IReadOnlyList<CharacterSnapshot> _takers = [];
+    /// <summary>
+    /// The snapshot <see cref="_takers"/> was found for.
+    /// </summary>
+    WorldSnapshot? _takersFor;
+
+    /// <summary>
+    /// The characters an order given to the selection goes to (<see cref="OrderTakers(IReadOnlyList{CharacterId})"/>), found once per snapshot. The
+    /// one way the interface reads who carries out an order from the selection; never test <c>Selected()</c> for carriers or doers directly.
+    /// </summary>
+    internal IReadOnlyList<CharacterSnapshot> OrderTakers()
+    {
+        var snapshot = Session.CurrentSnapshot;
+        if (!ReferenceEquals(snapshot, _takersFor))
+        {
+            _takers = OrderTakers(SelectedIds());
+            _takersFor = snapshot;
+        }
+        return _takers;
+    }
+
+    /// <summary>
+    /// The characters an order given to <paramref name="ids"/> goes to, in their order: each one, or its carrier in its place while one of the
+    /// viewer's characters carries it, each once (<see cref="Takers"/> over the viewer's characters).
+    /// </summary>
+    internal IReadOnlyList<CharacterSnapshot> OrderTakers(IReadOnlyList<CharacterId> ids)
+    {
+        var characters = Session.CurrentSnapshot.Characters;
+        var takers = new List<CharacterSnapshot>(ids.Count);
+        foreach (var id in Takers(ids, Viewers))
+            if (characters.FirstOrDefault(o => o.Id == id) is { } c) takers.Add(c);
+
+        return takers;
+
+        CharacterSnapshot? Viewers(CharacterId id) => characters.FirstOrDefault(o => o.Id == id && IsViewers(o));
+    }
+
+    /// <summary>
+    /// <paramref name="ids"/> as the simulation's giver hands an order to them (<see cref="Simulation.Player.OrderGiver.ToCarriers"/>,
+    /// docs/game/ai-tasks.md "Order givers"), read on the snapshot: each one <paramref name="own"/> finds, carried by another it finds, gives way to
+    /// its carrier, each once and in place of the first it stands for. The simulation's copy reads the world's tables and seats; this one the
+    /// snapshot a client holds, so the two stay apart.
+    /// </summary>
+    internal static IReadOnlyList<CharacterId> Takers(IReadOnlyList<CharacterId> ids, Func<CharacterId, CharacterSnapshot?> own)
+    {
+        List<CharacterId>? swapped = null;
+        for (int k = 0; k < ids.Count; k++)
+        {
+            var id = ids[k];
+            var taker = own(id) is { CarriedBy: { IsNone: false } carrier } && own(carrier) is not null ? carrier : id;
+            if (taker != id && swapped is null) swapped = [.. ids.Take(k)];
+            if (swapped is not null && !swapped.Contains(taker)) swapped.Add(taker);
+        }
+
+        return swapped ?? ids;
     }
 
     /// <summary>

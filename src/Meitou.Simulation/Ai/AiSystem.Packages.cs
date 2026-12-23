@@ -181,8 +181,17 @@ public sealed partial class AiSystem
     /// </summary>
     static PlacedTown? NearestSite(PopulationData data, Vector2 at, int faction, World? world = null)
     {
+        if (faction < 0)
+        {
+            int pos = data.TownIndex.Nearest(at).Position;
+            if (pos < 0) return null;
+
+            var site = data.Sites[pos];
+            return new PlacedTown(CampaignTown.OfSite(site.Index), Flat(site.Position), site.Town.Radius);
+        }
+
         // A human side's search looks only at the towns it owns (the same towns in the same order as the full scan below).
-        if (world is not null && faction >= 0) return NearestOf(data, at, data.PlacedSitesOwnedBy(world, faction));
+        if (world is not null) return NearestOf(data, at, data.PlacedSitesOwnedBy(world, faction));
 
         PlacedTown? best = null;
         float bestD = float.MaxValue;
@@ -191,7 +200,7 @@ public sealed partial class AiSystem
         {
             var site = sites[i];
             if (site.Town.Type is TownType.NestMarker or TownType.Null) continue;
-            if (faction >= 0 && !OwnedBy(data, world, data.FactionOfSite(site.Index), faction)) continue;
+            if (!OwnedBy(data, world, data.FactionOfSite(site.Index), faction)) continue;
 
             Nearer(site, at, ref best, ref bestD);
         }
@@ -253,9 +262,10 @@ public sealed partial class AiSystem
     }
 
     /// <summary>
-    /// The player town whose centre is nearest <paramref name="at"/>; null when the player has none.
+    /// The player town whose centre is nearest <paramref name="at"/> (optionally restricted to towns owned by <paramref name="owner"/>); null when
+    /// none matches.
     /// </summary>
-    static PlacedTown? NearestPlayerTown(World world, Vector2 at)
+    static PlacedTown? NearestPlayerTown(World world, Vector2 at, int? owner = null)
     {
         PlacedTown? best = null;
         float bestD = float.MaxValue;
@@ -263,6 +273,7 @@ public sealed partial class AiSystem
         for (int i = 0; i < towns.Count; i++)
         {
             var town = towns[i];
+            if (owner is { } faction && town.Owner != faction) continue;
             float d = Vector2.DistanceSquared(at, Flat(town.Position));
             if (d < bestD) (best, bestD) = (new PlacedTown(CampaignTown.OfPlayer(town.Number), Flat(town.Position), town.Radius), d);
         }
@@ -477,12 +488,23 @@ public sealed partial class AiSystem
     void ContractStart(World world, Squad squad, Blackboard board, AiPackage package)
     {
         var at = LeaderPosition(world, squad) ?? squad.Position;
-        board.ContractTown = NearestPlayerTown(world, Flat(at))?.Town ?? CampaignTown.None;
+        board.ContractTown = NearestPlayerTown(world, Flat(at), EmployerFaction(world, board))?.Town ?? CampaignTown.None;
         if (package.Signal != DefendBaseSignal) return;
 
         board.Destination = board.ContractTown;
         board.AimMissionAtTown();
     }
+
+    /// <summary>
+    /// The faction of <paramref name="board"/>'s <see cref="Blackboard.MissionEmployer"/> when set; -1 when an employer was recorded but no longer
+    /// resolves (so callers do not fall back to another faction's town), or null when no employer was recorded.
+    /// </summary>
+    static int? EmployerFaction(World world, Blackboard board) =>
+        board.MissionEmployer.IsNone
+            ? null
+            : world.Characters.TryResolveNext(board.MissionEmployer, out int slot) && world.Characters.Cold(slot) is { } employer
+                ? employer.Faction
+                : -1;
 
     #endregion
 
@@ -1059,10 +1081,18 @@ public sealed partial class AiSystem
     public static bool Occupied(World world, CampaignTown town)
     {
         foreach (var squad in world.Squads.All)
-            if (squad.Ai is { CurrentClass: PackageClass.OccupyTown } board && board.Destination == town) return true;
+        {
+            if (OccupationOf(squad) == town) return true;
+        }
 
         return false;
     }
+
+    /// <summary>
+    /// The destination of the squad's running occupation, or null when it has none.
+    /// </summary>
+    internal static CampaignTown? OccupationOf(Squad squad) =>
+        squad.Ai is { CurrentClass: PackageClass.OccupyTown } board ? board.Destination : null;
 
     #endregion
 
@@ -1218,7 +1248,7 @@ public sealed partial class AiSystem
     internal void CampaignDefendStart(World world, Squad squad, Blackboard board)
     {
         var at = LeaderPosition(world, squad) ?? squad.Position;
-        board.ContractTown = NearestPlayerTown(world, Flat(at))?.Town ?? CampaignTown.None;
+        board.ContractTown = NearestPlayerTown(world, Flat(at), EmployerFaction(world, board))?.Town ?? CampaignTown.None;
         board.Destination = board.ContractTown;
         board.AimMissionAtTown();
     }
@@ -1277,6 +1307,14 @@ public sealed partial class AiSystem
 
     /// <summary>
     /// Set by a think that acts 129 out (<see cref="AiMind.AnnounceAsk"/>).
+    /// </summary>
+    /// <summary>
+    /// Per-partition mailbox for slots asking to make a campaign announcement during parallel think.
+    /// </summary>
+    readonly SlotMailbox _announceMailbox = new();
+
+    /// <summary>
+    /// Set by a think that asked for an announcement (<see cref="AiMind.AnnounceAsk"/>).
     /// </summary>
     int _announcing;
 
@@ -1404,6 +1442,7 @@ public sealed partial class AiSystem
         }
 
         mind.AnnounceAsk = true;
+        PostSlot(_announceMailbox, slot);
         Interlocked.Exchange(ref _announcing, 1);
     }
 
@@ -1414,11 +1453,14 @@ public sealed partial class AiSystem
     /// </summary>
     void SendAnnouncements(World world)
     {
+        if (!_announceMailbox.Drain(_requestSlots)) return;
+
         var table = world.Characters;
         var population = world.SystemOf<PopulationSystem>();
-        for (int s = 0; s < table.HighWater; s++)
+        for (int k = 0; k < _requestSlots.Count; k++)
         {
-            if (table.Cold(s) is not { Ai: { AnnounceAsk: true } mind }) continue;
+            int s = _requestSlots[k];
+            if ((uint)s >= (uint)table.HighWater || table.Cold(s) is not { Ai: { AnnounceAsk: true } mind }) continue;
 
             mind.AnnounceAsk = false;
 

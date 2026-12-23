@@ -18,7 +18,8 @@ namespace Meitou.Simulation.Trading;
 public sealed record MarketOrderEntry(string ItemRecord, string ItemName, int Price, int Count, bool IsBuyOrder)
 {
     /// <summary>
-    /// Required quality tier (<c>0..5</c>) for buy orders, or <see cref="ShopQuality.Any"/> when any quality is accepted.
+    /// Quality tier (<c>0..5</c>): required tier for buy orders, or the stocked item's tier for sale items; <see cref="ShopQuality.Any"/> when
+    /// ungraded or any quality is accepted.
     /// </summary>
     public sbyte QualityGrade { get; init; } = ShopQuality.Any;
 
@@ -28,7 +29,7 @@ public sealed record MarketOrderEntry(string ItemRecord, string ItemName, int Pr
     public bool ExactQuality { get; init; }
 
     /// <summary>
-    /// Preformatted localized quality requirement badge (e.g. <c>Specialist+</c>, <c>Meitou</c>), or empty when any quality is accepted.
+    /// Preformatted quality badge (e.g. <c>Specialist+</c>, <c>Edge Type 3</c>, <c>Meitou</c>), or empty when ungraded / any quality is accepted.
     /// </summary>
     public string QualityTag { get; init; } = "";
 }
@@ -47,7 +48,7 @@ public sealed record MarketOutpostListing(int OutpostNumber, string OutpostName,
     OutpostTradeVisibility Visibility, IReadOnlyList<MarketOrderEntry> Orders);
 
 /// <summary>
-/// Builds per-faction filtered multiplayer market listings and detects when a player faction approaches a settlement with active trades.
+/// Builds per-faction filtered multiplayer market listings.
 /// </summary>
 internal static class MarketListings
 {
@@ -59,43 +60,97 @@ internal static class MarketListings
     internal static bool CanSee(PopulationData data, int viewerFaction, int ownerFaction, OutpostTradeVisibility visibility)
     {
         if (viewerFaction == ownerFaction) return true;
-        if (visibility == OutpostTradeVisibility.Everyone) return true;
 
-        return data.Relations.Treaty(viewerFaction, ownerFaction) == FactionTreaty.Allied;
+        return visibility switch
+        {
+            OutpostTradeVisibility.Everyone => true,
+            OutpostTradeVisibility.Coalition => data.Relations.IsTacticalAlly(viewerFaction, ownerFaction),
+            OutpostTradeVisibility.AlliesOnly => data.Relations.Treaty(viewerFaction, ownerFaction) == FactionTreaty.Allied,
+            _ => false,
+        };
     }
 
     /// <summary>
-    /// Builds all open player shop listings visible to <paramref name="viewer"/>, grouped by settlement.
+    /// Combines an outpost's visibility with a shop counter's own <see cref="AccessTier"/>, returning the stricter of the two.
+    /// </summary>
+    static OutpostTradeVisibility CombineVisibility(OutpostTradeVisibility placeVis, AccessTier counterAccess)
+    {
+        int p = VisibilityRank(placeVis);
+        int c = (int)counterAccess;
+        int min = Math.Min(p, c);
+        return min switch
+        {
+            0 => OutpostTradeVisibility.Private,
+            1 => OutpostTradeVisibility.AlliesOnly,
+            2 => OutpostTradeVisibility.Coalition,
+            _ => OutpostTradeVisibility.Everyone,
+        };
+    }
+
+    /// <summary>
+    /// Orders <see cref="OutpostTradeVisibility"/> from most restrictive (0 Private) to least restrictive (3 Everyone), matching <see cref="AccessTier"/>.
+    /// </summary>
+    static int VisibilityRank(OutpostTradeVisibility vis) => vis switch
+    {
+        OutpostTradeVisibility.Private => 0,
+        OutpostTradeVisibility.AlliesOnly => 1,
+        OutpostTradeVisibility.Coalition => 2,
+        _ => 3,
+    };
+
+    /// <summary>
+    /// Whether <paramref name="viewerFaction"/> may see the settlement <paramref name="listing"/>.
+    /// </summary>
+    internal static bool CanSee(PopulationData data, int viewerFaction, MarketOutpostListing listing) =>
+        CanSee(data, viewerFaction, listing.OwnerFaction, listing.Visibility);
+
+    /// <summary>
+    /// The open player shop listings visible to <paramref name="viewer"/>, grouped by settlement: those of <see cref="All"/> it may see, in its
+    /// order. The settlements are grouped once for the factions of a send, and the list last handed to a faction is handed out again while it is
+    /// the same (<see cref="MarketListingCache"/>).
     /// </summary>
     internal static IReadOnlyList<MarketOutpostListing> ForFaction(World world, PopulationData? data, PlayerFaction viewer)
     {
         if (data is null || world.Players.Exchange.Disabled || world.Players.Factions.Count < 2) return [];
+        if (world.Players.Exchange.Shops.Count == 0) return [];
 
-        var exchange = world.Players.Exchange;
-        if (exchange.Shops.Count == 0) return [];
+        return world.MarketViews.For(world, data, viewer);
+    }
 
+    /// <summary>
+    /// Every open player shop listing grouped by settlement, whoever may see it, in the order a viewer's list has: by settlement name, then by
+    /// owner name. A settlement is one owner's counters in one place (<see cref="ResolvePlace"/>), and every counter of it has the place's
+    /// visibility (an outpost's number names one outpost; any other place is open to everyone), so a viewer sees a settlement's counters all or
+    /// none: its list is the settlements here that <see cref="CanSee(PopulationData, int, MarketOutpostListing)"/> passes.
+    /// </summary>
+    internal static MarketOutpostListing[] All(World world, PopulationData data)
+    {
         var groups = new Dictionary<(int Owner, int Number, string Name), GroupBuilder>();
-        foreach (var (site, counter) in exchange.Shops)
+        PlayerShops.ShopStockIndex? stockIndex = null;
+        foreach (var (site, counter) in world.Players.Exchange.Shops)
         {
             if (!counter.Enabled || site.Owner != counter.Owner.Index || !counter.Owner.Exists) continue;
             if (world.Buildings.Find(site.Id) != site) continue;
             if (PlayerShops.CounterOf(world, site, site.Owner) is not { } stock) continue;
 
+            stockIndex ??= new PlayerShops.ShopStockIndex(world);
             var place = ResolvePlace(world, data, site);
-            if (!CanSee(data, viewer.Index, counter.Owner.Index, place.Visibility)) continue;
-
-            var orders = CollectOrders(data, counter, stock);
-            if (orders.Count == 0) continue;
-
+            var effectiveVis = CombineVisibility(place.Visibility, site.TradeAccess);
             var key = (counter.Owner.Index, place.Number, place.Name);
             if (!groups.TryGetValue(key, out var group))
             {
                 string ownerName = ClanMembership.FactionLabel(data, counter.Owner);
-                group = new GroupBuilder(place.Number, place.Name, counter.Owner.Index, ownerName, place.Position, place.Visibility);
+                group = new GroupBuilder(place.Number, place.Name, counter.Owner.Index, ownerName, place.Position, effectiveVis);
                 groups[key] = group;
             }
+            else if (VisibilityRank(effectiveVis) > VisibilityRank(group.Visibility))
+            {
+                group.Visibility = effectiveVis;
+            }
 
-            group.AddRange(orders);
+            var orders = CollectOrders(data, counter, stockIndex.StockOf(world, site, stock), group);
+            if (orders.Count == 0 && !group.HasOrders) groups.Remove(key);
+            else group.AddRange(orders);
         }
 
         if (groups.Count == 0) return [];
@@ -107,9 +162,10 @@ internal static class MarketListings
     }
 
     /// <summary>
-    /// Resolves the settlement name, outpost number, world position, and trade visibility of a shop counter <paramref name="site"/>.
+    /// Resolves the settlement name, outpost number, world position, trade visibility and owning faction (-1 for none) of a shop counter
+    /// <paramref name="site"/>: an outpost's owner, a placed town's faction as the town report has it (<see cref="PopulationData.FactionOfSite"/>).
     /// </summary>
-    internal static (int Number, string Name, Vector3 Position, float Radius, OutpostTradeVisibility Visibility) ResolvePlace(World world,
+    internal static (int Number, string Name, Vector3 Position, float Radius, OutpostTradeVisibility Visibility, int Owner) ResolvePlace(World world,
         PopulationData data, BuildSite site)
     {
         // A counter in a building held in another faction's outpost is that outpost's (docs/simulation.md "Eminent domain").
@@ -131,22 +187,25 @@ internal static class MarketListings
         }
 
         if (bestTown is not null)
-            return (bestTown.Number, bestTown.Name, bestTown.Position, bestTown.Radius, bestTown.TradeVisibility);
+            return (bestTown.Number, bestTown.Name, bestTown.Position, bestTown.Radius, bestTown.TradeVisibility, bestTown.Owner);
 
         int placedIdx = data.TownAt(site.Position);
         if (placedIdx >= 0 && placedIdx < data.Sites.Count)
         {
             var placed = data.Sites[placedIdx];
-            return (-(placedIdx + 1), placed.Town.Name, placed.Position, MathF.Max(placed.Town.Radius, 400f), OutpostTradeVisibility.Everyone);
+            return (-(placedIdx + 1), placed.Town.Name, placed.Position, MathF.Max(placed.Town.Radius, 400f), OutpostTradeVisibility.Everyone,
+                data.FactionOfSite(placedIdx));
         }
 
-        return (0, Loc.Tr("Shop counter"), site.Position, 350f, OutpostTradeVisibility.Everyone);
+        return (0, Loc.Tr("Shop counter"), site.Position, 350f, OutpostTradeVisibility.Everyone, -1);
     }
 
     /// <summary>
-    /// Collects active buy orders and stocked priced sale items from one shop counter.
+    /// Collects active buy orders and stocked priced sale items from one shop counter and its linked shop-stock storages, counting each inventory
+    /// once per (record, price) within the settlement group.
     /// </summary>
-    static List<MarketOrderEntry> CollectOrders(PopulationData data, Counter counter, Items.Inventory stock)
+    static List<MarketOrderEntry> CollectOrders(PopulationData data, Counter counter,
+        List<(Items.Inventory Grid, Production.Machine? Storage)> stocks, GroupBuilder group)
     {
         var list = new List<MarketOrderEntry>();
 
@@ -163,19 +222,66 @@ internal static class MarketListings
             });
         }
 
-        var stockCounts = Counter.CountByRecord(stock);
         foreach (var (record, price) in counter.Prices)
         {
             if (price <= 0) continue;
 
-            int qty = stockCounts.GetValueOrDefault(record);
-            if (qty <= 0) continue;
+            var buckets = CollectSaleBuckets(data, record, price, stocks, group);
+            if (buckets.Count == 0) continue;
 
             string name = data.Db.Find(record)?.Name ?? record;
-            list.Add(new(record, name, price, qty, IsBuyOrder: false));
+            foreach (var ((grade, tag), qty) in buckets)
+            {
+                list.Add(new(record, name, price, qty, IsBuyOrder: false)
+                {
+                    QualityGrade = grade,
+                    QualityTag = tag,
+                });
+            }
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Sums stocked sale units of <paramref name="record"/> across unclaimed <paramref name="stocks"/>, bucketed by quality tier and badge label.
+    /// </summary>
+    static Dictionary<(sbyte Grade, string Tag), int> CollectSaleBuckets(PopulationData data, string record, int price,
+        List<(Items.Inventory Grid, Production.Machine? Storage)> stocks, GroupBuilder group)
+    {
+        var buckets = new Dictionary<(sbyte Grade, string Tag), int>();
+        foreach (var (grid, _) in stocks)
+        {
+            if (!group.ClaimStock(grid, record, price)) continue;
+
+            foreach (var item in Counter.Goods(grid))
+            {
+                if (item.Record != record) continue;
+
+                var quality = SaleQuality(data, item);
+                buckets[quality] = buckets.GetValueOrDefault(quality) + item.Quantity;
+            }
+        }
+
+        return buckets;
+    }
+
+    /// <summary>
+    /// Quality tier and badge label for a stocked sale item: weapons use their weapon model name (e.g. <c>Edge Type 3</c>, <c>Meitou</c>) when
+    /// known, falling back to <see cref="ShopQuality.ItemGradeLabel"/>; ungraded items return <see cref="ShopQuality.Any"/> and an empty tag.
+    /// </summary>
+    static (sbyte Grade, string Tag) SaleQuality(PopulationData data, Items.ItemInstance item)
+    {
+        if (!ShopQuality.HasQuality(item.Type)) return (ShopQuality.Any, "");
+
+        sbyte grade = (sbyte)ShopQuality.GradeOf(item.Type, item.GearLevel);
+        if (grade < 0) return (ShopQuality.Any, "");
+
+        string tag = item.Type == Data.Fcs.FcsRecordType.Weapon && item.MaterialId.Length > 0
+            && data.Db.Find(item.MaterialId)?.ShownName() is { Length: > 0 } model
+            ? model
+            : ShopQuality.ItemGradeLabel(item);
+        return (grade, tag);
     }
 
     /// <summary>
@@ -194,9 +300,25 @@ internal static class MarketListings
         public string OwnerName => ownerName;
 
         /// <summary>
-        /// Merged orders keyed by (record, price, isBuyOrder, qualityGrade, exactQuality) so multiple counters stack cleanly.
+        /// Whether any orders have been added to this group yet.
         /// </summary>
-        readonly Dictionary<(string Record, int Price, bool IsBuy, sbyte Grade, bool Exact), MarketOrderEntry> _orders = [];
+        public bool HasOrders => _orders.Count > 0;
+
+        /// <summary>
+        /// Merged orders keyed by (record, price, isBuyOrder, qualityGrade, exactQuality, qualityTag) so multiple counters stack cleanly without
+        /// collapsing distinct weapon models or grades.
+        /// </summary>
+        readonly Dictionary<(string Record, int Price, bool IsBuy, sbyte Grade, bool Exact, string Tag), MarketOrderEntry> _orders = [];
+
+        /// <summary>
+        /// Inventories already counted for a (record, price) pair so a shared shop-stock storage is not double-counted across counters.
+        /// </summary>
+        readonly HashSet<(Items.Inventory Grid, string Record, int Price)> _counted = [];
+
+        /// <summary>
+        /// Claims <paramref name="grid"/> for (<paramref name="record"/>, <paramref name="price"/>); returns false if already counted.
+        /// </summary>
+        public bool ClaimStock(Items.Inventory grid, string record, int price) => _counted.Add((grid, record, price));
 
         /// <summary>
         /// Adds <paramref name="entries"/>, summing quantities for identical item/price/kind/quality orders.
@@ -205,7 +327,7 @@ internal static class MarketListings
         {
             foreach (var e in entries)
             {
-                var k = (e.ItemRecord, e.Price, e.IsBuyOrder, e.QualityGrade, e.ExactQuality);
+                var k = (e.ItemRecord, e.Price, e.IsBuyOrder, e.QualityGrade, e.ExactQuality, e.QualityTag);
                 _orders[k] = _orders.TryGetValue(k, out var existing)
                     ? existing with { Count = existing.Count + e.Count }
                     : e;
@@ -213,213 +335,20 @@ internal static class MarketListings
         }
 
         /// <summary>
+        /// Effective trade visibility of this settlement group.
+        /// </summary>
+        public OutpostTradeVisibility Visibility { get; set; } = visibility;
+
+        /// <summary>
         /// Builds the immutable <see cref="MarketOutpostListing"/>.
         /// </summary>
-        public MarketOutpostListing Build() => new(number, name, ownerFaction, ownerName, position, visibility,
+        public MarketOutpostListing Build() => new(number, name, ownerFaction, ownerName, position, Visibility,
             [.. _orders.Values
                 .OrderByDescending(o => o.IsBuyOrder)
-                .ThenBy(o => o.ItemName, StringComparer.OrdinalIgnoreCase)]);
+                .ThenBy(o => o.ItemName, StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(o => o.QualityGrade)
+                .ThenBy(o => o.QualityTag, StringComparer.OrdinalIgnoreCase)]);
     }
-
-    #endregion
-}
-
-/// <summary>
-/// Tracks player faction proximity to other players' settlements with open shop counters and posts arrival notifications without spamming.
-/// </summary>
-internal sealed class MarketProximity
-{
-    #region Constants & State
-
-    /// <summary>
-    /// Extra distance past a settlement's radius at which approach notifications fire.
-    /// </summary>
-    const float ApproachMargin = 180f;
-
-    /// <summary>
-    /// Minimum approach trigger radius for small settlements or single buildings.
-    /// </summary>
-    const float MinApproachRange = 500f;
-
-    /// <summary>
-    /// Hysteresis distance beyond approach range before a faction is considered to have left.
-    /// </summary>
-    const float LeaveMargin = 220f;
-
-    /// <summary>
-    /// Minimum real-time cooldown in game seconds before re-notifying the same faction about the same settlement.
-    /// </summary>
-    const float CooldownSeconds = 300f;
-
-    /// <summary>
-    /// Tracks whether a faction is currently near a settlement and the last tick a notice was posted.
-    /// </summary>
-    readonly Dictionary<(int ViewerFaction, int OwnerFaction, int OutpostNumber, string Name), (bool Inside, long LastTick)> _state = [];
-
-    #endregion
-
-    #region Stepping
-
-    /// <summary>
-    /// Checks all human factions against visible open shop settlements and posts an arrival notice when entering range.
-    /// </summary>
-    internal void Step(World world, PopulationData data)
-    {
-        if (world.Players.Exchange.Disabled || world.Players.Factions.Count < 2 || world.Players.Exchange.Shops.Count == 0) return;
-
-        var activeSettlements = GatherActiveSettlements(world, data);
-        if (activeSettlements.Count == 0) return;
-
-        long cooldownTicks = (long)(CooldownSeconds / MathF.Max(world.Settings.TickSeconds, 0.001f));
-        foreach (var viewer in world.Players.Factions)
-        {
-            if (!viewer.Exists || viewer.Dissolved) continue;
-
-            var positions = CollectPositions(world, viewer);
-            if (positions.Count == 0) continue;
-
-            CheckFaction(world, data, viewer, positions, activeSettlements, cooldownTicks);
-        }
-    }
-
-    /// <summary>
-    /// Collects all open shop settlements with at least one item for sale or active buy order.
-    /// </summary>
-    static List<ActiveSettlement> GatherActiveSettlements(World world, PopulationData data)
-    {
-        var map = new Dictionary<(int Owner, int Number, string Name), ActiveSettlement>();
-        foreach (var (site, counter) in world.Players.Exchange.Shops)
-        {
-            if (!counter.Enabled || site.Owner != counter.Owner.Index || !counter.Owner.Exists) continue;
-            if (world.Buildings.Find(site.Id) != site) continue;
-            if (PlayerShops.CounterOf(world, site, site.Owner) is not { } stock) continue;
-
-            bool hasSale = HasStockedSale(counter, stock);
-            bool hasBuy = counter.Orders.Values.Any(o => o.Price > 0 && o.Count > 0);
-            if (!hasSale && !hasBuy) continue;
-
-            var place = MarketListings.ResolvePlace(world, data, site);
-            var key = (counter.Owner.Index, place.Number, place.Name);
-            if (map.TryGetValue(key, out var existing))
-            {
-                map[key] = existing with { HasSale = existing.HasSale || hasSale, HasBuy = existing.HasBuy || hasBuy };
-            }
-            else
-            {
-                string ownerName = ClanMembership.FactionLabel(data, counter.Owner);
-                map[key] = new(counter.Owner.Index, ownerName, place.Number, place.Name, place.Position, place.Radius, place.Visibility,
-                    hasSale, hasBuy);
-            }
-        }
-
-        return [.. map.Values];
-    }
-
-    /// <summary>
-    /// Returns true if <paramref name="counter"/> has at least one priced item physically in <paramref name="stock"/>.
-    /// </summary>
-    static bool HasStockedSale(Counter counter, Items.Inventory stock)
-    {
-        foreach (var item in Counter.Goods(stock))
-        {
-            if (counter.Prices.GetValueOrDefault(item.Record) > 0) return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Gathers XZ positions of all alive characters belonging to <paramref name="viewer"/>.
-    /// </summary>
-    static List<Vector2> CollectPositions(World world, PlayerFaction viewer)
-    {
-        var list = new List<Vector2>();
-        var prev = world.Characters.Previous;
-        for (int s = 0; s < prev.Length; s++)
-        {
-            if (!prev[s].Alive) continue;
-
-            var cold = world.Characters.Cold(s);
-            if (cold is null || !cold.IsPlayer || cold.Faction != viewer.Index) continue;
-
-            var pos = prev[s].Position;
-            list.Add(new(pos.X, pos.Z));
-        }
-
-        return list;
-    }
-
-    /// <summary>
-    /// Evaluates proximity of <paramref name="viewer"/> to every foreign visible settlement and posts arrival notices.
-    /// </summary>
-    void CheckFaction(World world, PopulationData data, PlayerFaction viewer, List<Vector2> positions, List<ActiveSettlement> settlements,
-        long cooldownTicks)
-    {
-        foreach (var s in settlements)
-        {
-            if (s.OwnerFaction == viewer.Index) continue;
-            if (!MarketListings.CanSee(data, viewer.Index, s.OwnerFaction, s.Visibility)) continue;
-
-            float enterR = MathF.Max(s.Radius + ApproachMargin, MinApproachRange);
-            float leaveR = enterR + LeaveMargin;
-            float distSq = NearestDistSq(positions, s.Position);
-            var key = (viewer.Index, s.OwnerFaction, s.OutpostNumber, s.OutpostName);
-            var prev = _state.GetValueOrDefault(key, (Inside: false, LastTick: long.MinValue));
-
-            if (distSq <= enterR * enterR)
-            {
-                if (!prev.Inside && (prev.LastTick == long.MinValue || world.Tick - prev.LastTick >= cooldownTicks))
-                {
-                    PostNotice(world, viewer, s);
-                    _state[key] = (true, world.Tick);
-                }
-                else
-                {
-                    _state[key] = (true, prev.LastTick);
-                }
-            }
-            else if (distSq >= leaveR * leaveR && prev.Inside)
-            {
-                _state[key] = (false, prev.LastTick);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Posts the settlement trade arrival notice to <paramref name="viewer"/>.
-    /// </summary>
-    static void PostNotice(World world, PlayerFaction viewer, ActiveSettlement s)
-    {
-        string text = s.HasSale && s.HasBuy
-            ? Loc.Tr("{1} ({2}) has items for sale and active buy orders.", s.OutpostName, s.OwnerName)
-            : s.HasSale
-                ? Loc.Tr("{1} ({2}) has items for sale.", s.OutpostName, s.OwnerName)
-                : Loc.Tr("{1} ({2}) has active buy orders.", s.OutpostName, s.OwnerName);
-        world.Post(viewer, text);
-    }
-
-    /// <summary>
-    /// Minimum squared XZ distance from any point in <paramref name="points"/> to <paramref name="target"/>.
-    /// </summary>
-    static float NearestDistSq(List<Vector2> points, Vector3 target)
-    {
-        float best = float.MaxValue;
-        for (int i = 0; i < points.Count; i++)
-        {
-            float dx = points[i].X - target.X;
-            float dz = points[i].Y - target.Z;
-            float d2 = dx * dx + dz * dz;
-            if (d2 < best) best = d2;
-        }
-
-        return best;
-    }
-
-    /// <summary>
-    /// Summary of an active trading settlement for proximity checks.
-    /// </summary>
-    readonly record struct ActiveSettlement(int OwnerFaction, string OwnerName, int OutpostNumber, string OutpostName, Vector3 Position,
-        float Radius, OutpostTradeVisibility Visibility, bool HasSale, bool HasBuy);
 
     #endregion
 }

@@ -62,8 +62,9 @@ static class RconTargets
         seat = null!;
         error = "";
         var seats = world.Players.Seats;
+        string member = world.Players.Logins.MemberOf(query);
         var byId = seats
-            .Where(s => string.Equals(s.PlayerId, query, StringComparison.Ordinal))
+            .Where(s => string.Equals(s.PlayerId, member, StringComparison.Ordinal))
             .ToList();
         var matches = byId.Count > 0
             ? byId
@@ -82,11 +83,47 @@ static class RconTargets
     }
 
     /// <summary>
+    /// The human faction <paramref name="query"/> names: a seated player's (<see cref="Seat"/>), else a faction by its id (<c>clan_9</c>), record
+    /// name or faction name, in any case; false with <paramref name="error"/> for none.
+    /// </summary>
+    public static bool Faction(World world, PopulationData data, string query, out PlayerFaction faction, out string error)
+    {
+        if (Seat(world, query, out var seat, out error))
+        {
+            faction = seat.Faction;
+            return true;
+        }
+
+        faction = null!;
+        foreach (var human in world.Players.Factions)
+        {
+            if (human is not { Exists: true, Dissolved: false } || !Names(data, human, query)) continue;
+
+            faction = human;
+            error = "";
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="query"/> is the id, record name or faction name of <paramref name="faction"/>, in any case.
+    /// </summary>
+    static bool Names(PopulationData data, PlayerFaction faction, string query)
+    {
+        var record = data.FactionRecord(faction.Index);
+        return string.Equals(record.Id, query, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(record.Name, query, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(faction.FactionName, query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Why no seat matches <paramref name="query"/>: seats are not saved, so after a load a player's faction (kept in the roster's bindings) has no
     /// seat until they join again.
     /// </summary>
     static string Unseated(World world, string query) =>
-        world.Players.Bindings.Any(b => string.Equals(b.PlayerId, query, StringComparison.Ordinal))
+        world.Players.FactionOfPlayer(world.Players.Logins.MemberOf(query)) is not null
             ? $"'{query}' has no seat since the game loaded; their faction can be targeted once they join"
             : $"no player matching '{query}'";
 
@@ -178,7 +215,7 @@ static class RconTargets
         error = "";
         if (!AgentOrders.TryParseCharacter(text, out var id) || !world.Characters.IsAlive(id))
         {
-            error = $"no character '{text}' (ids are c:<slot>.<gen>; see 'characters')";
+            error = $"no character '{text}' (ids are c:<slot>.<gen>; see 'characters' or 'npcs')";
             return false;
         }
 

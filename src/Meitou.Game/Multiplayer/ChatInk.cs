@@ -1,11 +1,13 @@
 using System.Globalization;
+using System.Text;
+using Meitou.Data.Ui;
 using Meitou.Simulation.Replication.Protocol;
 
 namespace Meitou.Game.Multiplayer;
 
 /// <summary>
-/// The chat's colours in both UI styles, as MyGUI "r g b" strings: a line's time, a channel's tag, an admin's tag, the sender's name, the text, the
-/// mentions, a notice (a join or leave and the guide their own) and the typing hint.
+/// The chat's colours in both UI styles, as MyGUI "r g b" strings: a line's time, a channel's tag, an admin's name, the sender's name, the text, the
+/// mentions, a notice (a join or leave and the guide their own) and the typing hint; and the heads that open a line (<c>[G] [hh:mm:ss] Name: </c>).
 /// </summary>
 static class ChatInk
 {
@@ -25,9 +27,28 @@ static class ChatInk
     public const string Time = Hint;
 
     /// <summary>
-    /// The tag before an admin's name (blue).
+    /// An admin's name in a chat line (blue).
     /// </summary>
     public const string AdminTag = "0.38 0.62 1";
+
+    /// <summary>
+    /// The server's own name on announcements (orange).
+    /// </summary>
+    public const string ServerName = "0.96 0.55 0.22";
+
+    /// <summary>
+    /// The name of a player carrying a Meitou-grade weapon (yellow).
+    /// </summary>
+    public const string MeitouHolder = "0.95 0.82 0.3";
+
+    /// <summary>
+    /// The colour of the name of <paramref name="entry"/>'s sender: orange for the server (<see cref="ServerName"/>), <see cref="AdminTag"/> for an
+    /// admin, yellow for a player carrying a Meitou-grade weapon (<see cref="MeitouHolder"/>), else <see cref="Name"/>.
+    /// </summary>
+    public static string NameOf(ChatEntry entry) => entry.IsServer ? ServerName
+        : entry.IsAdmin ? AdminTag
+        : entry.HasMeitou ? MeitouHolder
+        : Name;
 
     /// <summary>
     /// A mention of this player in another's line (warm gold; the Meitou UI also draws it bold and underlined).
@@ -45,31 +66,62 @@ static class ChatInk
     public static string Of(ChatMention mention) => mention.Own ? Mention : OtherMention;
 
     /// <summary>
+    /// <paramref name="text"/> as a MyGUI caption: literal, each of its <paramref name="spans"/> (mentions and shared places, in order) in its colour
+    /// (<see cref="Of"/>) and the rest in <paramref name="ink"/> (a colour tag, <see cref="PlayerInterface.Tag"/>), which it starts in.
+    /// </summary>
+    public static string Marked(string text, IEnumerable<ChatMention> spans, string ink)
+    {
+        var marked = new StringBuilder();
+        int from = 0;
+        foreach (var span in spans)
+        {
+            marked.Append(MyGuiColours.Literal(text[from..span.Start]));
+            marked.Append(PlayerInterface.Tag(Of(span)));
+            marked.Append(MyGuiColours.Literal(text.Substring(span.Start, span.Length)));
+            marked.Append(ink);
+            from = span.Start + span.Length;
+        }
+
+        return marked.Append(MyGuiColours.Literal(text[from..])).ToString();
+    }
+
+    /// <summary>
+    /// The Local channel's tag (saturated green, distinct from Global's beige).
+    /// </summary>
+    const string LocalTag = "0.36 0.84 0.42";
+
+    /// <summary>
     /// The Faction channel's tag (the dialogue log's system colour).
     /// </summary>
     const string FactionTag = "0.776 0.675 0.416";
 
     /// <summary>
-    /// A player joining or leaving (yellow).
+    /// The Coalition channel's tag (warm amber gold).
     /// </summary>
-    const string Presence = "0.95 0.82 0.3";
+    const string CoalitionTag = "0.831 0.651 0.353";
 
     /// <summary>
-    /// The colour of a notice: yellow for a player joining or leaving, the names' for the guide, else the palette's BadBright (<see cref="Tag"/>).
+    /// A player joining or leaving (orange, matching <see cref="ServerName"/>).
+    /// </summary>
+    const string Presence = ServerName;
+
+    /// <summary>
+    /// The colour of a notice: orange for a player joining or leaving, the names' for the guide, else the palette's BadBright (<see cref="Tag"/>).
     /// </summary>
     public static string Notice(ChatEntry entry) => entry.IsPresence ? Presence
         : entry.IsGuide ? Name
         : Tag(null);
 
     /// <summary>
-    /// The colour of a line of <paramref name="channel"/>'s tag: the palette's Main for Global, Good for Local, gold for Faction; a notice's
-    /// (<paramref name="channel"/> null) is the palette's BadBright.
+    /// The colour of a line of <paramref name="channel"/>'s tag: the palette's Main for Global, saturated green (<see cref="LocalTag"/>) for Local,
+    /// gold for Faction; a notice's (<paramref name="channel"/> null) is the palette's BadBright.
     /// </summary>
     public static string Tag(ChatChannel? channel) => channel switch
     {
         null => PlayerInterface.BadBrightColour,
-        ChatChannel.Local => PlayerInterface.GoodColour,
+        ChatChannel.Local => LocalTag,
         ChatChannel.Faction => FactionTag,
+        ChatChannel.Coalition => CoalitionTag,
         _ => PlayerInterface.MainColour,
     };
 
@@ -79,18 +131,20 @@ static class ChatInk
     public static string Text => PlayerInterface.MainColour;
 
     /// <summary>
-    /// The time that opens <paramref name="entry"/>'s line: its arrival as "hh:mm:ss " on the 24-hour clock; empty for the guide's lines (the tip and
-    /// <c>/help</c>'s list, which are no event).
+    /// The time after a line's channel letter (<see cref="Letter"/>): its arrival as "[hh:mm:ss] " on the 24-hour clock; empty for the guide's lines
+    /// (the tip and <c>/help</c>'s list, which are no event).
     /// </summary>
-    public static string TimePrefix(ChatEntry entry) => entry.IsGuide ? "" : entry.Time.ToString("HH:mm:ss ", CultureInfo.InvariantCulture);
+    public static string TimePrefix(ChatEntry entry) => entry.IsGuide ? "" : entry.Time.ToString("[HH:mm:ss] ", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The tag that opens a line of <paramref name="channel"/>: its name in brackets.
+    /// The tag that opens a message of <paramref name="channel"/>: the first letter of its name in brackets ("[G] ", "[L] ", "[F] " in English);
+    /// hovering it names the channel in the Meitou UI.
+    /// </summary>
+    public static string Letter(ChatChannel channel) =>
+        "[" + StringInfo.GetNextTextElement(ChatLog.ChannelName(channel)).ToUpper(CultureInfo.CurrentCulture) + "] ";
+
+    /// <summary>
+    /// The tag that opens the typing line on <paramref name="channel"/>: its name in brackets.
     /// </summary>
     public static string Prefix(ChatChannel channel) => "[" + ChatLog.ChannelName(channel) + "] ";
-
-    /// <summary>
-    /// The tag before the name of <paramref name="entry"/>'s sender: "[Admin] " for an admin, else empty.
-    /// </summary>
-    public static string AdminPrefix(ChatEntry entry) => entry.IsAdmin ? "[" + Loc.Tr("Admin") + "] " : "";
 }

@@ -6,10 +6,12 @@ using Meitou.Data;
 using Meitou.Data.Characters;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Ogre;
+using Meitou.Data.World;
 using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Objects;
 using Meitou.Game.Rendering.Profiling;
+using Meitou.Modding;
 using Vk = Silk.NET.Vulkan;
 
 namespace Meitou.Game.Rendering.Characters;
@@ -27,6 +29,11 @@ namespace Meitou.Game.Rendering.Characters;
 /// </summary>
 internal sealed unsafe partial class CharacterRenderer : IDisposable
 {
+    /// <summary>
+    /// Display-side character pose modifiers registered by code mods (<see cref="ModContext.AddPoseModifier"/>); null when none.
+    /// </summary>
+    internal ModPoseModifiers? PoseModifiers { get; set; }
+
     /// <summary>
     /// The device everything is drawn on.
     /// </summary>
@@ -54,14 +61,23 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     readonly ReflectedProgram _depthProg, _motionProg;
 
     /// <summary>
-    /// The colour program lit without the sun shadows and probe GI (<see cref="LeanLighting"/>), made the first world frame that has neither.
+    /// World colour program variants by after-prepass, GPU texture feedback and lighting mode (<see cref="LightingMode"/>), made on first use.
     /// </summary>
-    ReflectedProgram? _colourLean;
+    readonly Dictionary<(bool AfterPrepass, bool Feedback, LightingMode Lighting), ReflectedProgram> _worldColourVariants = [];
 
     /// <summary>
-    /// The colour programs without the late depth, drawn after the depth prepass, in full and lean; the prepass's own (made when first used).
+    /// The colour program with studio, portrait and icon lighting (<c>CHAR_WORLD_ONLY</c> unset), made on first portrait/icon/editor draw.
     /// </summary>
-    ReflectedProgram? _colourEarly, _colourEarlyLean, _prepassProg;
+    ReflectedProgram? _portraitProg;
+
+    /// <summary>
+    /// The depth prepass's program (made when first used).
+    /// </summary>
+    ReflectedProgram? _prepassProg;
+    /// <summary>
+    /// Shared GPU texture mip feedback buffer (null when disabled or not wired).
+    /// </summary>
+    readonly TextureFeedback? _feedback;
     /// <summary>
     /// The meshes, textures, rigs, morphs and material table the assets are built from.
     /// </summary>
@@ -541,6 +557,15 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// </summary>
         public bool UnitMovement, IsPlayer;
         /// <summary>
+        /// How procedural full-body IK treats this character (<see cref="CharacterIkMode"/>), and how far its world matrix lowers it below its
+        /// standing ground position (<see cref="Lowering"/>).
+        /// </summary>
+        public CharacterIkMode Ik;
+        /// <summary>
+        /// See <see cref="Ik"/>.
+        /// </summary>
+        public float Lowering;
+        /// <summary>
         /// The blood of its first 8 body parts, a byte each (<see cref="CharacterInstance.Blood"/>).
         /// </summary>
         public ulong Blood;
@@ -560,6 +585,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// The mods' glows on it this frame (<see cref="Glows"/>; null: none).
         /// </summary>
         public CharacterGlow? Glow;
+        /// <summary>
+        /// The mods' surface hook values on it this frame (<see cref="SurfaceValues"/>; null: none).
+        /// </summary>
+        public Dictionary<(int Hook, AttachSlot Slot), Vector4>? Surface;
         /// <summary>
         /// Posed this frame whatever the thinning (the player's, a ragdoll, a new asset or a first pose).
         /// </summary>
@@ -601,6 +630,11 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// In a loaded building's interior (<see cref="WorldObjectRenderer.InteriorAt"/>), found once a frame for every view.
         /// </summary>
         public bool Interior;
+        /// <summary>
+        /// In a building interior whose roof is currently closed (not in <see cref="WorldObjectRenderer.InteriorView"/>): its textures are not
+        /// forced to full resolution beyond the 8 m close bubble unless GPU feedback sees them through a doorway.
+        /// </summary>
+        public bool ClosedInterior;
         /// <summary>
         /// Holds bones taken from another character (<see cref="CharacterInstance.FreezeFrom"/>): never posed.
         /// </summary>
@@ -675,6 +709,19 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// </summary>
         public WorldObjectRenderer.InteriorMemo Interior;
         /// <summary>
+        /// The room whose roof cover (<see cref="InteriorVolume.CoveredWhenReady"/>) was last checked for <see cref="Live.Interior"/>, where it was
+        /// checked and the answer; cleared while its floor collision is still building.
+        /// </summary>
+        public InteriorVolume? CoverRoom;
+        /// <summary>
+        /// See <see cref="CoverRoom"/>.
+        /// </summary>
+        public Vector3 CoverAt;
+        /// <summary>
+        /// See <see cref="CoverRoom"/>.
+        /// </summary>
+        public bool Covered;
+        /// <summary>
         /// Its bones were taken from another character (<see cref="Freeze"/>) and are never posed.
         /// </summary>
         public bool Frozen;
@@ -712,6 +759,25 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// Optional bobblehead spring state (<see cref="BigHeadMode"/>).
         /// </summary>
         public BigHeadMode.State Bobble;
+        /// <summary>
+        /// Persistent procedural IK state for this character (<see cref="CharacterIk"/>).
+        /// </summary>
+        public readonly CharacterIk.State Ik = new();
+    }
+
+    /// <summary>
+    /// Per-frame thread-safe terrain and floor sampler captured before parallel posing (<see cref="PrepareGround"/>).
+    /// </summary>
+    readonly IkGround _ikGround = new();
+
+    /// <summary>
+    /// Captures the terrain height snapshot and nearby building/feature surfaces for this frame's procedural character IK (<see cref="CharacterIk"/>).
+    /// Call on the render thread before <see cref="Update"/>, which uses it once.
+    /// </summary>
+    public void PrepareGround(Terrain.TerrainRenderer? terrain, WorldObjects? objects, Vector3 centre)
+    {
+        if (CharacterIk.Enabled) _ikGround.Capture(terrain, objects, centre, CharacterIk.GroundCaptureRadius);
+        else _ikGround.Capture(null, null, centre, 0);
     }
 
     /// <summary>
@@ -890,10 +956,45 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     Vector3 _shownLight = Vector3.UnitY;
 
     /// <summary>
+    /// Lit lamps whose light spheres intersect <see cref="ShownView"/>: an off-screen character standing inside one can still cast a traced lamp
+    /// shadow into the view, so <see cref="Shown"/> keeps it posed and in <see cref="RayCharacters"/>.
+    /// </summary>
+    readonly List<(Vector3 Position, float Radius)> _shownLamps = [];
+
+    /// <summary>
+    /// World-space bounding box enclosing every sphere in <see cref="_shownLamps"/>, for fast rejection in <see cref="Shown"/>.
+    /// </summary>
+    Vector3 _shownLampsMin, _shownLampsMax;
+
+    /// <summary>
+    /// Updates the frustum-visible lamps checked by <see cref="Shown"/> when traced lamp shadows are active (empty when off or no lamps are lit).
+    /// </summary>
+    internal void SetShownLamps(WorldLamps? lamps, Vector4[]? frustum)
+    {
+        _shownLamps.Clear();
+        if (lamps is not { InGrid: > 0 } || frustum is null) return;
+
+        lamps.CollectInFrustum(frustum, _shownLamps);
+        if (_shownLamps.Count == 0) return;
+
+        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+        for (int i = 0; i < _shownLamps.Count; i++)
+        {
+            var (p, radius) = _shownLamps[i];
+            var r = new Vector3(radius);
+            min = Vector3.Min(min, p - r);
+            max = Vector3.Max(max, p + r);
+        }
+
+        (_shownLampsMin, _shownLampsMax) = (min, max);
+    }
+
+    /// <summary>
     /// Whether a character's sphere can show in this frame's view (engine choice, a performance measure): the sphere itself, its shadow (the sphere
-    /// swept away from the light as far as a shadow of its size can fall, at a light at least 3° high) or its mirror image in the water. A character
-    /// not shown is not posed: its held palette is still drawn (a far shadow cascade is kept for up to 32 frames, and would miss it when it comes
-    /// into view), and it is posed again, with no motion from that palette, the frame it comes back.
+    /// swept away from the light as far as a shadow of its size can fall, at a light at least 3° high), its mirror image in the water, or its overlap
+    /// with a frustum-visible lamp while traced lamp shadows are on. A character not shown is not posed: its held palette is still drawn (a far
+    /// shadow cascade is kept for up to 32 frames, and would miss it when it comes into view), and it is posed again, with no motion from that
+    /// palette, the frame it comes back.
     /// </summary>
     bool Shown(Vector3 centre, float radius)
     {
@@ -904,9 +1005,26 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         float up = MathF.Max(MathF.Abs(light.Y), 0.05f);
         var tip = centre - new Vector3(light.X, up, light.Z) * (2 * radius / up);
         if (WorldCamera.Intersects(planes, Vector3.Min(centre, tip) - r, Vector3.Max(centre, tip) + r)) return true;
-        if (ShownMirror is not { } water) return false;
-        var mirrored = new Vector3(centre.X, 2 * water - centre.Y, centre.Z);
-        return WorldCamera.Intersects(planes, mirrored - r, mirrored + r);
+        if (ShownMirror is { } water)
+        {
+            var mirrored = new Vector3(centre.X, 2 * water - centre.Y, centre.Z);
+            if (WorldCamera.Intersects(planes, mirrored - r, mirrored + r)) return true;
+        }
+
+        if (_shownLamps.Count == 0) return false;
+        if (centre.X + radius < _shownLampsMin.X || centre.X - radius > _shownLampsMax.X
+            || centre.Y + radius < _shownLampsMin.Y || centre.Y - radius > _shownLampsMax.Y
+            || centre.Z + radius < _shownLampsMin.Z || centre.Z - radius > _shownLampsMax.Z)
+            return false;
+
+        for (int i = 0; i < _shownLamps.Count; i++)
+        {
+            var (p, lampRadius) = _shownLamps[i];
+            float reach = lampRadius + radius;
+            if (Vector3.DistanceSquared(centre, p) <= reach * reach) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -925,6 +1043,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// This frame's characters in range (the first <see cref="_liveCount"/>), grown as needed and reused.
     /// </summary>
     Live[] _live = new Live[256];
+    /// <summary>
+    /// Scratch buffer of live assets passed to <see cref="CharacterBulgeArena.BakeFrame"/>, reused across frames.
+    /// </summary>
+    CharacterAsset[] _bulgeAssets = [];
     /// <summary>
     /// Scratch: the live indices sorted by size for the thinning, reused.
     /// </summary>
@@ -965,6 +1087,15 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// The character textures' memory governor.
     /// </summary>
     readonly CharacterTextureBudget _budget = new();
+    /// <summary>
+    /// Unit horizontal camera look direction on XZ for the 201° off-camera texture pre-warm cone (<see cref="Vector2.Zero"/> when unknown).
+    /// </summary>
+    internal Vector2 EyeForward { get; set; }
+    /// <summary>
+    /// Camera XZ forward at the last texture-budget commit, to trigger an immediate rescan when turning past
+    /// <see cref="PrewarmCone.TurnedPastRescan"/>.
+    /// </summary>
+    Vector2 _lastBudgetForward;
 
     /// <summary>
     /// Tells the character textures' mip streaming the camera: the render size in pixels and the vertical field of view (the upscaler's LOD bias is
@@ -1022,22 +1153,25 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// <summary>
     /// Compiles the colour, depth and motion programs and makes the content, the skin table and the pass timers.
     /// </summary>
-    public CharacterRenderer(IGpuContext gpu, GameInstall install, GameDatabase db, AssetLocator assetLocator, CharacterRigs? rigs = null)
+    public CharacterRenderer(IGpuContext gpu, GameInstall install, GameDatabase db, AssetLocator assetLocator, CharacterRigs? rigs = null,
+        TextureFeedback? feedback = null)
     {
         Gpu = gpu;
-        _nativeFrame = new NativeFrame(gpu, extraStorage: 4);
-        var colourFragment = CharacterShaders.Fragment(gpu.Shaders.DiscardNeedsLateDepth);
+        _feedback = feedback is { Enabled: true } ? feedback : null;
+        _nativeFrame = new NativeFrame(gpu, extraStorage: 5);
+        var colourFragment = CharacterShaders.Fragment(gpu.Shaders.DiscardNeedsLateDepth, worldOnly: true);
         _colourProg = new ReflectedProgram(gpu, _nativeFrame, CharacterShaders.Vertex(),
             Gi.GiResolveShaders.WithAlbedo(colourFragment, inShader: true), "characters", CharacterShaders.InstanceLocation);
         _depthProg = new ReflectedProgram(gpu, _nativeFrame, CharacterShaders.DepthVertex(), CharacterShaders.DepthFragment(), "characters depth",
             CharacterShaders.InstanceLocation);
         _motionProg = new ReflectedProgram(gpu, _nativeFrame, CharacterShaders.MotionVertex(), CharacterShaders.MotionFragment(), "characters motion",
             CharacterShaders.InstanceLocation);
-        _content = new CharacterContent(gpu, install, db, assetLocator, rigs);
+        _content = new CharacterContent(gpu, install, db, assetLocator, rigs, _feedback);
         _skinScattering = new SkinScattering(gpu);
         if (gpu.Bindless is BindlessTable { Freed: { } freed }) _staleCheck = new StaleMaterialCheck(freed);
         _colourTimer = new PassTimer(gpu);
         _depthTimer = new PassTimer(gpu);
+        _seeThroughFaulted = gpu.GuardPipelines(SeeThroughPipeline) == PipelineRecord.Faulted;
     }
 
     /// <summary>
@@ -1231,12 +1365,14 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
 
         // 2. The bone palettes, posed in parallel straight into the frame's memory.
         PoseLive(eye, boneTotal, partTotal);
+        _ikGround.Expire();
         PoseIcons();
         ApplyStageDye();
         StageClock.Part(StageClock.PartPose);
 
-        // 3. The materials of the parts in range.
+        // 3. The materials of the parts in range, then any new or gliding GPU bulge deltas.
         WriteMaterials(eye);
+        BakeBulges();
         StageClock.Part(StageClock.PartMaterials);
 
         LastUpdateMs = watch.Elapsed.TotalMilliseconds;
@@ -1244,6 +1380,21 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         _updateCpu.Add(LastUpdateMs);
         _poseCpu.Add(LastPoseMs);
         _gatherCpu.Add(gatherMs);
+    }
+
+    /// <summary>
+    /// Runs the GPU bulge delta bake for any live character whose look carries bulges (zero CPU loop and zero GPU work when no bulged asset exists).
+    /// </summary>
+    void BakeBulges()
+    {
+        if (!_content.AnyBulgedAssetBuilt && _content.Bulges.Entries == 0) return;
+        if (_liveCount == 0 && _content.Bulges.Entries == 0) return;
+
+        if (_bulgeAssets.Length < _liveCount) _bulgeAssets = new CharacterAsset[Math.Max(_liveCount, 64)];
+        for (int i = 0; i < _liveCount; i++) _bulgeAssets[i] = _live[i].Asset;
+        var assets = _bulgeAssets.AsSpan(0, _liveCount);
+        _content.Bulges.BakeFrame(assets, _content.Morphs.Binding(Gpu.Frame), _updateStamp);
+        assets.Clear();
     }
 
     /// <summary>
@@ -1398,6 +1549,8 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         (l.Anchor, l.Scale) = (inst.World is null ? inst.Anchor : null, scale);
         (l.WeaponDrawn, l.RangedDrawn, l.BackDrawn, l.Shots, l.Bolts) = (inst.WeaponDrawn, inst.RangedDrawn, inst.BackDrawn, inst.Shots, inst.Bolts);
         (l.WeaponsHidden, l.HeadPitch, l.UnitMovement, l.IsPlayer) = (inst.WeaponsHidden, inst.HeadPitch, inst.UnitMovement, inst.IsPlayer);
+        l.Lowering = Lowering(in inst, asset);
+        l.Ik = inst.World is not null || inst.Anchor is not null ? CharacterIkMode.None : inst.Ik;
         (l.Mouth, l.BoneMeshes) = (inst.Mouth, inst.BoneMeshes);
         l.Centre = centre;
         l.Radius = asset.Radius * scale;
@@ -1417,7 +1570,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     }
 
     /// <summary>
-    /// The character's world matrix: lowered by the body shape's lift, so a short body's feet stay on the ground (CharacterAsset.GroundOffset); an
+    /// The character's world matrix: lowered by its ground offset (CharacterAsset.GroundOffset, the original's body height for its shape); an
     /// animal scaled by its size (its node's scale). A carried body's whole rotation lowers it in its own frame (CharacterRigs.Placement, as the
     /// simulation poses its ragdoll).
     /// </summary>
@@ -1455,7 +1608,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         if (!_states.TryGetValue(inst.Key, out var state)) _states[inst.Key] = state = new CharState();
         state.Seen = _updateStamp;
         l.State = state;
-        l.Interior = !far && InteriorObjects?.InteriorAt(l.Centre, ref state.Interior) is not null;
+        var room = !far ? InteriorObjects?.InteriorAt(l.Centre, ref state.Interior) : null;
+        bool interior = room is not null && CoveredIn(room, l.Centre, state);
+        l.Interior = interior;
+        l.ClosedInterior = interior && InteriorObjects is { AllFloors: false } io && !io.InteriorView.ContainsKey(room!.PlacementId);
 
         bool newAsset = !ReferenceEquals(state.Asset, asset);
         (state.Asset, state.WeaponDrawn, state.RangedDrawn, state.BackDrawn) = (asset, inst.WeaponDrawn, inst.RangedDrawn, inst.BackDrawn);
@@ -1467,12 +1623,14 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
             l.Soak = 0;
             (l.GearColour, l.GearAmounts) = (0, 0);
             l.Glow = null;
+            l.Surface = null;
         }
         else
         {
             Soaked(ref l, state);
             WeaponBloodOf(ref l);
             GlowOf(ref l);
+            l.Surface = SurfaceValues.Count > 0 ? SurfaceValues.GetValueOrDefault(l.Key) : null;
             WornStainOf(ref l);
         }
 
@@ -1492,22 +1650,40 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     }
 
     /// <summary>
-    /// The animation layers the character plays (its poses' clips on its rig), then its asset's fixed ones.
+    /// Whether <paramref name="at"/> sits under <paramref name="room"/>'s roof cover (as <see cref="WorldObjectRenderer"/> lights indoor objects and
+    /// <see cref="Host.WorldSync.InteriorView"/> hides closed interiors): false on walkable roofs and uncovered exterior stairs inside the hull, so
+    /// characters there take outdoor GI and rain. Cached on <paramref name="state"/> while the character moves within 1 unit inside the same room.
+    /// </summary>
+    static bool CoveredIn(InteriorVolume room, Vector3 at, CharState state)
+    {
+        if (!room.KnowsCover) return true;
+        if (ReferenceEquals(state.CoverRoom, room) && Vector3.DistanceSquared(at, state.CoverAt) <= 1f) return state.Covered;
+
+        bool covered = room.CoveredWhenReady(at);
+        (state.CoverRoom, state.CoverAt, state.Covered) = (room.CoverReady ? room : null, at, covered);
+        return covered;
+    }
+
+    /// <summary>
+    /// The character's fixed posture layers (enabled at body creation in the original, so first in Ogre's enabled state list), then the animation
+    /// layers the character plays this frame.
     /// </summary>
     void AddLayers(ref Live l, in CharacterInstance inst)
     {
         var asset = l.Asset;
         var rig = asset.Rig;
+        foreach (var (def, time) in asset.Fixed) AddLayer(new ActiveLayer(def, time, 1));
+
         if (inst.Poses is { } poses)
         {
             for (int p = 0; p < poses.Count; p++)
             {
-                if (rig.Layer(_content.Database, poses[p].Animation, asset.Animal) is { } def)
-                    AddLayer(new ActiveLayer(def, poses[p].Time, poses[p].Weight));
+                var pose = poses[p];
+                if (rig.Layer(_content.Database, pose.Animation, pose.RecordId, asset.Animal) is { } def)
+                    AddLayer(new ActiveLayer(def, pose.Time, pose.Weight) { Loops = pose.Loops });
             }
         }
 
-        foreach (var (def, time) in asset.Fixed) AddLayer(new ActiveLayer(def, time, 1));
         l.LayerCount = _layerCount - l.LayerStart;
     }
 
@@ -1517,11 +1693,17 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// </summary>
     void ChooseReposes()
     {
+        var poseMods = PoseModifiers is { Any: true } pm ? pm : null;
         int inWorld = 0;
         for (int i = 0; i < _liveCount; i++) if (!_live[i].PortraitOnly) inWorld++;
         if (inWorld < ThinFromCharacters)
         {
-            for (int i = 0; i < _liveCount; i++) _live[i].Repose = !_live[i].Frozen && (!_live[i].OffScreen || _live[i].MustPose);
+            for (int i = 0; i < _liveCount; i++)
+            {
+                ref var l = ref _live[i];
+                bool force = ModWantsRepose(in l, poseMods);
+                l.Repose = !l.Frozen && (!l.OffScreen || l.MustPose || force);
+            }
             return;
         }
 
@@ -1535,9 +1717,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         foreach (int i in order)
         {
             ref var l = ref _live[i];
+            bool force = ModWantsRepose(in l, poseMods);
             if (l.OffScreen)
             {
-                l.Repose = l.MustPose;
+                l.Repose = l.MustPose || force;
                 continue;
             }
             int interval = PoseInterval(l.Pixels);
@@ -1547,7 +1730,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
             // new period.
             double phase = unchecked((ulong)l.Key * 0x9E3779B97F4A7C15UL) / 18446744073709551616.0;
             long bucket = interval == 1 ? _updateStamp : (long)Math.Floor(_poseSeconds * PoseRateHz / interval + phase);
-            l.Repose = !l.Frozen && (l.MustPose || bucket != l.State.PoseBucket);
+            l.Repose = !l.Frozen && (l.MustPose || force || bucket != l.State.PoseBucket);
             l.State.PoseBucket = bucket;
         }
     }
@@ -1691,9 +1874,21 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         (state.Bones, state.Previous) = (state.Previous, state.Bones);
         state.Attach.CopyTo(state.PreviousAttach, 0);
 
+        // The code mods' pose modifiers (docs/modding.md "Pose modifiers"): a replacement pose before the skinning, the palette after the sway.
+        bool snap = state.Posed < 0 || l.Snap;
+        var poseMods = PoseModifiers is { Any: true } mods ? mods : null;
+        var poseContext = poseMods is null ? default : PoseContextOf(in l, rig, snap);
+        var bones = poseMods is null ? l.Bones : poseMods.ResolveBonePose(in poseContext, l.Bones);
+
         var scratch = rig.Rent();
-        scratch.Pose(asset.Shape, _layers.AsSpan(l.LayerStart, l.LayerCount), state.Bones, l.Bones, (l.HeadPitch * 0.4f, l.HeadPitch * 0.6f),
+        scratch.PoseDerived(asset.Shape, _layers.AsSpan(l.LayerStart, l.LayerCount), bones, (l.HeadPitch * 0.4f, l.HeadPitch * 0.6f),
             l.UnitMovement);
+        if (!l.PortraitOnly)
+        {
+            CharacterIk.Solve(scratch, rig, asset.Shape, asset, in l.World, l.Scale, l.Lowering, asset.Height, l.Pixels, l.Ik, bones, snap,
+                _motionSeconds, _ikGround, state.Ik);
+        }
+        scratch.WriteSkin(state.Bones);
         foreach (var part in asset.Parts)
             if (part.AttachIndex >= 0) state.Attach[part.AttachIndex] = scratch.TagTransform(part.Bone, part.Offset);
         foreach (var lamp in asset.Lamps) state.Attach[lamp.AttachIndex] = lamp.Offset * scratch.BoneTransform(lamp.Bone);
@@ -1701,24 +1896,46 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         Sway(in l, state, scratch);
         rig.Return(scratch);
 
+        poseMods?.ModifyPalette(in poseContext, state.Bones.AsSpan(0, asset.PaletteCount));
+
         if (BigHeadMode.Enabled)
         {
-            bool snap = state.Posed < 0 || l.Snap;
-            BigHeadMode.Apply(asset, state.Bones, state.Attach, in l.World, _motionSeconds, snap, l.Bones is not null, ref state.Bobble);
+            BigHeadMode.Apply(asset, state.Bones, state.Attach, in l.World, _motionSeconds, snap, bones is not null, ref state.Bobble);
         }
         else
         {
             state.Bobble.Valid = false;
         }
 
-        if (state.Posed < 0 || l.Snap)
+        if (snap)
         {
             state.Bones.CopyTo(state.Previous, 0);
             state.Attach.CopyTo(state.PreviousAttach, 0);
         }
         state.Posed = _updateStamp;
-        state.PosedRagdoll = l.Bones;
+        state.PosedRagdoll = bones;
     }
+
+    /// <summary>
+    /// Whether a code mod's pose modifier keeps the unfrozen character <paramref name="l"/> posing this frame
+    /// (<see cref="IPoseModifier.NeedsRepose"/>).
+    /// </summary>
+    static bool ModWantsRepose(in Live l, ModPoseModifiers? mods) => mods is not null && !l.Frozen && mods.NeedsRepose(l.Key);
+
+    /// <summary>
+    /// What the pose modifiers are told of character <paramref name="l"/> being posed on <paramref name="rig"/>.
+    /// </summary>
+    PoseModifierContext PoseContextOf(in Live l, SkeletonRig rig, bool snap) => new()
+    {
+        CharacterKey = l.Key,
+        Rig = rig,
+        World = l.World,
+        Scale = l.Scale,
+        IsInterior = l.Interior,
+        IsPortrait = l.PortraitOnly,
+        Snap = snap,
+        MotionSeconds = _motionSeconds,
+    };
 
     /// <summary>
     /// The hanging gear's swing (<see cref="GearSway"/>, the <c>sway</c> switch): each sway point of a person posed at a readable size, out of a
@@ -1820,8 +2037,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     void WriteMaterials(Vector3 eye)
     {
         CollectSlotParts(eye);
-        if (_budget.Due)
+        bool turned = PrewarmCone.TurnedPastRescan(EyeForward, _lastBudgetForward);
+        if (_budget.Due || turned)
         {
+            _lastBudgetForward = EyeForward;
             OfferTextureNeeds();
             _budget.Commit(_content.Textures);
         }
@@ -1866,14 +2085,18 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     void CollectSlotParts(Vector3 eye)
     {
         _slotParts.Clear();
+        bool hasForward = PrewarmCone.HasForward(EyeForward);
         for (int i = 0; i < _liveCount; i++)
         {
             ref var l = ref _live[i];
             float distance = Vector3.Distance(eye, l.Centre);
+            bool portrait = _portraitKeys.Contains(l.Key);
+            bool inPrewarm = portrait || !hasForward || PrewarmCone.Contains(l.Centre, l.Radius, eye, EyeForward);
+            bool closedFar = !portrait && l.ClosedInterior && distance > PrewarmCone.CloseBubble;
 
             // A portrait shows the weapon stowed whatever is in the hands (ShowsInPortrait): a part drawn without being listed here has a stale
             // record, or none (slot -1). The stage's character is listed too, though drawn as in the world.
-            bool still = l.WeaponDrawn && _portraitKeys.Contains(l.Key);
+            bool still = l.WeaponDrawn && portrait;
             foreach (var part in l.Asset.Parts)
             {
                 bool shown = ShowsNow(part, in l)
@@ -1890,20 +2113,21 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
                     part.Near = float.PositiveInfinity;
                     _slotParts.Add(part);
                 }
-                part.Near = Math.Min(part.Near, Math.Max(distance - l.Radius * 0.5f, 0.5f));
+                if (inPrewarm && !closedFar) part.Near = Math.Min(part.Near, Math.Max(distance - l.Radius * 0.5f, 0.5f));
             }
         }
     }
 
     /// <summary>
     /// Mip streaming: each texture's nearest user over how large a texel of its part is there; textures load at the size that need allows. Offered on
-    /// the frame the budget commits them (every 500 ms), which also marks the textures used (reading the key), long before the cache's idle limits;
-    /// the kept points' looks too.
+    /// the frame the budget commits them (every 500 ms or on a camera turn past 5°), which also marks the textures used (reading the key), long before
+    /// the cache's idle limits; the kept points' looks too. Parts only used strictly behind the 201° pre-warm cone or inside shut buildings offer a
+    /// coarse need so they stay resident without holding full-res mips.
     /// </summary>
     void OfferTextureNeeds()
     {
         foreach (var part in _slotParts)
-            Offer(part, _budget.Scaled(part.Near, part.UvScale));
+            Offer(part, float.IsFinite(part.Near) ? _budget.Scaled(part.Near, part.UvScale) : 1e6f);
         foreach (var (asset, distance) in _keptLooks)
         {
             float near = Math.Max(Math.Max(distance, KeptViewDistance) - asset.Radius * 0.5f, 0.5f);
@@ -2154,7 +2378,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         if (m.VertexColoured) flags |= CharacterShaders.VertexColoured;
         if (m.Strands) flags |= CharacterShaders.Strands;
         if (m.Bloody && has[CharacterShaders.SlotBlood])
-            flags |= CharacterShaders.Bloody | (m.BloodFull ? CharacterShaders.BloodFull : 0);
+            flags |= CharacterShaders.Bloody;
         if (m.GearBlood && has[CharacterShaders.SlotBlood]) flags |= CharacterShaders.GearBloody;
         if (m.Wound) flags |= CharacterShaders.Wound;
         if (m.Mechanical) flags |= CharacterShaders.Mechanical;
@@ -2166,9 +2390,13 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         // Solid until the opacity map is resident.
         if (m.SeeThrough && has[CharacterShaders.SlotOpacity]) flags |= CharacterShaders.SeeThrough;
 
-        // Textures assigned but not resident yet: a hair's diffuse (its cut-out), a clipped item's normal map, the head's maps.
+        // Textures assigned but not resident yet: a hair's diffuse (its cut-out), a clipped item's normal map, the head's maps. A normal map whose
+        // file is missing never arrives: the game keeps the template's flat.dds, which cuts nothing (docs/characters.md, the clip).
+        var normal = m.Tex[CharacterShaders.SlotNormal];
+        bool normalPending = m.ClipOnNormalAlpha && normal is not null && normal.State != WorldTexture.Residency.Missing
+            && !has[CharacterShaders.SlotNormal];
         if (m.Shading == CharacterShaders.ShadeHair && m.Tex[CharacterShaders.SlotDiffuse] is not null && !has[CharacterShaders.SlotDiffuse]
-            || m.ClipOnNormalAlpha && m.Tex[CharacterShaders.SlotNormal] is not null && !has[CharacterShaders.SlotNormal])
+            || normalPending)
             flags |= CharacterShaders.AlphaPending;
         if (m.Tex[CharacterShaders.SlotHeadDiffuse] is not null && !has[CharacterShaders.SlotHeadDiffuse])
             flags |= CharacterShaders.HeadPending;
@@ -2192,6 +2420,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
                 Update(eye);
                 _content.Textures.Pump(wait: true);
                 if (_content.Textures.PendingCount == 0) break;
+                Display.WindowKeepAlive.Tick();
                 Thread.Sleep(1);
             }
             Update(eye);   // the indices of what has just landed
@@ -2218,9 +2447,8 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         if (_updateCount > 0) Console.WriteLine($"characters {Statistics()}");
         _visibility?.Dispose();
         _colourProg.Dispose();
-        _colourLean?.Dispose();
-        _colourEarly?.Dispose();
-        _colourEarlyLean?.Dispose();
+        foreach (var variant in _worldColourVariants.Values) variant.Dispose();
+        _portraitProg?.Dispose();
         _prepassProg?.Dispose();
         _depthProg.Dispose();
         _motionProg.Dispose();

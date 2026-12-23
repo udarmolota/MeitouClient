@@ -15,10 +15,10 @@ static partial class CharacterVisibilityShaders
     #region Layout
 
     /// <summary>
-    /// The resolve's storage buffers after the colour pass's four (palettes, materials, morphs, last frame's palettes): the instance rows
-    /// (<see cref="CharInstance"/>, 9 uvec4 a row) and each row's mesh (uvec4: the vertices' and the level's first index's device addresses).
+    /// The resolve's storage buffers after the colour pass's five (palettes, materials, morphs, last frame's palettes, bulge deltas): the instance
+    /// rows (<see cref="CharInstance"/>, 9 uvec4 a row) and each row's mesh (uvec4: the vertices' and the level's first index's device addresses).
     /// </summary>
-    public const uint RowsBinding = 10, MeshesBinding = 11;
+    public const uint RowsBinding = 11, MeshesBinding = 12;
 
     /// <summary>
     /// The id target's second word: the primitive below bit <see cref="RateShift"/>, the shading rate (<c>gl_ShadingRateEXT</c>) from it, front
@@ -84,7 +84,13 @@ static partial class CharacterVisibilityShaders
     /// <summary>
     /// The resolve's fragment program (before <c>GiResolveShaders.WithAlbedo</c>, which adds the surface and sun term outputs as for the colour pass).
     /// </summary>
-    public static string ResolveFragment()
+    public static string ResolveFragment() => ResolveFragment(LightingMode.Full);
+
+    /// <summary>
+    /// <see cref="ResolveFragment()"/> for <paramref name="lighting"/>: always defines <c>CHAR_WORLD_ONLY</c> (the visibility buffer only runs on
+    /// world characters, never studio/portraits/icons).
+    /// </summary>
+    internal static string ResolveFragment(LightingMode lighting)
     {
         var varyings = new List<Varying>();
         string vertex = VertexCode(varyings);
@@ -97,19 +103,31 @@ static partial class CharacterVisibilityShaders
         int mainAt = body.IndexOf("void main()", StringComparison.Ordinal);
         if (mainAt < 0) throw new InvalidOperationException("CharacterVisibilityShaders: the colour fragment has no main");
         string functions = body[..mainAt], main = body[mainAt..];
-        string lighting = ResolveLighting(CharacterSurface.Lighting());
+        string lightingCode = ResolveLighting(CharacterSurface.Lighting());
 
-        string text = "#version 450\n#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n"
+        string text = "#version 450\n#define CHAR_WORLD_ONLY\n#extension GL_EXT_buffer_reference : require\n#extension GL_EXT_buffer_reference_uvec2 : require\n"
             + "#extension GL_EXT_scalar_block_layout : require\n" + NativeShaders.Prelude(PushMembers) + "#define LAMP_SKIN\n"
-            + Globals(varyings) + CharacterSurface.Prototypes + lighting + CharacterShaders.Structs + CharacterShaders.Lookup + ResolveLookup
+            + Globals(varyings) + CharacterSurface.Prototypes + lightingCode + CharacterShaders.Structs + CharacterShaders.Lookup + ResolveLookup
             + ResolveMacros + functions
             + "#define PROBING false\n" + main.Replace("void main()", "void vbShade()", StringComparison.Ordinal)
             + "\n#undef PROBING\n#define PROBING true\n" + main.Replace("void main()", "void vbProbe()", StringComparison.Ordinal) + "\n";
-        string reset = ResetGlobals(CharacterSurface.Prototypes + lighting + functions);
+        string reset = ResetGlobals(CharacterSurface.Prototypes + lightingCode + functions);
         text = text.Replace("gl_FragCoord", "vbFragCoord", StringComparison.Ordinal);
 
-        return text + vertex + Corners(varyings) + reset + ResolveMain;
+        return LeanLighting.Define(text + vertex + Corners(varyings) + reset + ResolveMain.Replace("//SURFACE_FETCH", SurfaceFetch(), StringComparison.Ordinal),
+            lighting);
     }
+
+    /// <summary>
+    /// With a code mod's surface hook installed the vertex program also reads last frame's matrix rows, whose w carry the mod's value: fetched
+    /// from the row's words 5 to 8; nothing without a hook.
+    /// </summary>
+    static string SurfaceFetch() => CharacterSurfaceHooks.Installed.Count == 0 ? "" : """
+        aPrev0 = uintBitsToFloat(visibleRows.words[base + 5u]);
+            aPrev1 = uintBitsToFloat(visibleRows.words[base + 6u]);
+            aPrev2 = uintBitsToFloat(visibleRows.words[base + 7u]);
+            aPrev3 = uintBitsToFloat(visibleRows.words[base + 8u]);
+        """;
 
     /// <summary>
     /// One output of the vertex program: whether it is flat, its type and name.
@@ -122,7 +140,7 @@ static partial class CharacterVisibilityShaders
     /// </summary>
     static string VertexCode(List<Varying> varyings)
     {
-        string body = CharacterShaders.VertexBody(false, false);
+        string body = CharacterShaders.VertexBody(false, false, "vbVertexIndex");
         foreach (Match m in OutRegex().Matches(body))
             varyings.Add(new Varying(m.Groups[1].Success, m.Groups[2].Value, m.Groups[3].Value));
         if (varyings.Count == 0) throw new InvalidOperationException("CharacterVisibilityShaders: the vertex program has no outputs");
@@ -130,7 +148,7 @@ static partial class CharacterVisibilityShaders
         body = OutRegex().Replace(body, "");
         body = LocationRegex().Replace(body, "");
         body = Require(body, "void main()", "void vbVertex()");
-        return "vec4 vbPosition;\n" + body.Replace("gl_Position", "vbPosition", StringComparison.Ordinal) + "\n";
+        return "vec4 vbPosition;\nuint vbVertexIndex = 0u;\n" + body.Replace("gl_Position", "vbPosition", StringComparison.Ordinal) + "\n";
     }
 
     /// <summary>
@@ -332,6 +350,7 @@ static partial class CharacterVisibilityShaders
         {
             uvec4 mesh = visibleMeshes.meshes[row];
             uint index = VisWord(vbOffset(mesh.zw, (prim * 3u + corner) * 4u)).v;
+            vbVertexIndex = index;
             uvec2 at = vbOffset(mesh.xy, index * {{GpuVertex.CharacterSize}}u);
             aPosition = VisFloat3(at).v;
             uvec2 normal = VisWords(vbOffset(at, 12u)).v;
@@ -350,6 +369,7 @@ static partial class CharacterVisibilityShaders
             aInstance2 = uintBitsToFloat(visibleRows.words[base + 2u]);
             aInstance3 = uintBitsToFloat(visibleRows.words[base + 3u]);
             aInstanceData = visibleRows.words[base + 4u];
+            //SURFACE_FETCH
         }
 
         // The skin's chord (CharacterSurface skinSunExtra) at a neighbour of the quad: its thickness, curvature and smooth normal there.
