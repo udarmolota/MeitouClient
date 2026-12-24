@@ -621,19 +621,20 @@ internal sealed class HudComposer : IDisposable
             _inspector.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale,
                 cleanBars, katana, statHairlines, modInspector, cacheAllowed, themeHash, colourBars, effectiveStats, skillColours);
 
-        // The phone layout's right side has nothing at the bottom: the card's mirror there keeps the portraits centred.
-        var leftBox = player.MobileHud && _mobileLeft.CardBounds.Width > 0f
+        // The phone layout: the card or the building panel as drawn (nothing without a subject), and the rail on the right.
+        var leftBox = player.MobileHud
             ? _mobileLeft.CardBounds
             : PlacedBox(layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale, InspectorDock.LogicalWidth,
                 InspectorDock.LogicalHeight);
         var rightBox = player.MobileHud
-            ? leftBox with { X = width - leftBox.X - leftBox.Width }
+            ? MobileHud.RailColumn(width, height, baseScale)
             : PlacedBox(layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale, CommandDock.LogicalWidth,
                 CommandDock.LogicalHeight);
         Span<UiRect> squadNeighbours = [leftBox, rightBox];
         _squad.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.SquadId), width, height, baseScale,
             solidSquad, squadTabs, squadAlign, squadVAlign, squadPortraitEdge, _portraitAtlas, _portraitAtlasW, _portraitAtlasH,
-            modPortrait, modTabBadge, cacheAllowed, themeHash, squadNeighbours, squadStatusIcons, squadTwoRowNormal);
+            modPortrait, modTabBadge, cacheAllowed, themeHash, squadNeighbours, squadStatusIcons, squadTwoRowNormal,
+            phoneLayout: player.MobileHud);
 
         if (player.MobileHud)
             _mobile.Draw(_canvas, player, _command, _outpost, width, height, baseScale, runSpeedLabels);

@@ -39,6 +39,12 @@ internal sealed class MobileHud(MobileIcons icons)
     internal const float TechFitZoom = 0.7f;
 
     /// <summary>
+    /// How much smaller the squad's portraits are drawn, so that a large squad keeps clear of the launcher's buttons, and the compact ones of a
+    /// squad too large for two rows, already the smallest. Their names keep their size.
+    /// </summary>
+    internal const float PortraitScale = 0.85f, CompactPortraitScale = 0.9f;
+
+    /// <summary>
     /// How much larger the smaller windows are drawn where the screen has room (dialogue, messages, the game menu, trade, prospecting).
     /// </summary>
     internal const float WindowEnlarge = 1.3f;
@@ -175,6 +181,15 @@ internal sealed class MobileHud(MobileIcons icons)
         float spaces = RailGap * (buttons + 1) + extra;
         float height = Math.Clamp(((bottom - top) / s - spaces) / buttons, MinButtonHeight, ButtonHeight);
         return (new UiRect(x, top, RailWidth * s, (spaces + height * buttons) * s), height * s);
+    }
+
+    /// <summary>
+    /// The right edge of the screen as far in as the rail reaches, over the screen's whole height: what the portraits keep clear of.
+    /// </summary>
+    internal static UiRect RailColumn(float viewportW, float viewportH, float baseScale)
+    {
+        float width = (Margin + RailWidth) * Enlarge * baseScale;
+        return new UiRect(viewportW - width, 0f, width, viewportH);
     }
 
     /// <summary>

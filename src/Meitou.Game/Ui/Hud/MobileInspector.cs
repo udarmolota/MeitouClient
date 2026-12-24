@@ -65,9 +65,10 @@ internal sealed class MobileInspector(MobileIcons icons)
     const float BuildingHeight = InspectorDock.LogicalHeight * 0.88f;
 
     /// <summary>
-    /// How much larger than the HUD the building panel's content is drawn: one and a half times the Compact layout's.
+    /// How much larger than the HUD the building panel's content is drawn, and with it how wide the panel is: 1.275 times the Compact layout's.
+    /// Larger, the panel took over two fifths of a phone's width from the portraits.
     /// </summary>
-    const float BuildingContent = 0.88f * 1.5f;
+    const float BuildingContent = 0.88f * 1.275f;
 
     /// <summary>
     /// The panels the left rail opens.
