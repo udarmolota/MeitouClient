@@ -115,7 +115,7 @@ sealed class HeadlessEffects : IEffectGroups
         if (hazardsOnly) placers.RemoveAll(static p => !IsHazard(p.Effect));
         effects._groups.SetPlacers(placers);
         if (!hazardsOnly && scene.Heightmap is { } map)
-            effects._buildingEffects = WorldGpuBuilder.ReadBuildingEffects(db, WorldGpuBuilder.LaidLevels(db, install), map);
+            effects._buildingEffects = WorldGpuBuilder.ReadBuildingEffects(db, WorldGpuBuilder.LaidLevels(scene, db, install), map);
         Console.WriteLine($"effects   {placers.Count} map placers in {effects.PlacerGroups.Count} groups, without a renderer (--no-gpu)");
         return effects;
     }

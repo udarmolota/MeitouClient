@@ -18,9 +18,10 @@ public sealed class BoundedBytePool : ArrayPool<byte>
     const int MinLength = 4096;
 
     /// <summary>
-    /// The pool of streaming's buffers: texture file bytes, terrain levels and the impostor reader's scratch.
+    /// The pool of streaming's buffers: texture file bytes, terrain levels and the impostor reader's scratch. It keeps 256 MB idle, 64 MB on a
+    /// machine short of memory (<see cref="ShortMemory"/>).
     /// </summary>
-    public static BoundedBytePool Streaming { get; } = new(256L << 20);
+    public static BoundedBytePool Streaming { get; } = new(ShortMemory.IsShort ? 64L << 20 : 256L << 20);
 
     /// <summary>
     /// The idle arrays by size class (index i holds arrays of <see cref="MinLength"/> &lt;&lt; i bytes), newest on top; guarded by itself.

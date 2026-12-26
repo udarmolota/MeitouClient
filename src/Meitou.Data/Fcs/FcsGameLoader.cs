@@ -457,7 +457,7 @@ public sealed class FcsGameLoader
     /// </summary>
     void AddReference(FcsRecord record, FcsReference reference)
     {
-        string list = _names.CString(NameA);
+        string list = _names.CName(NameA);
         if (!record.References.TryGetValue(list, out var refs)) record.References[list] = refs = [];
         refs.Add(reference);
     }

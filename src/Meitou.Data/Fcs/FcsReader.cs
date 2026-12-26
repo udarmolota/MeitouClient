@@ -170,7 +170,7 @@ public static class FcsReader
             refs.EnsureCapacity(refCategories);
             for (int c = refCategories; c > 0; c--)
             {
-                var category = ReadString(r);
+                var category = ReadName(r);
                 int n = ReadCount(r);
                 var list = new List<FcsReference>(n);
                 for (; n > 0; n--)
@@ -219,7 +219,7 @@ public static class FcsReader
         for (int n = count; n > 0; n--)
         {
             long at = r.BaseStream.Position;
-            var key = ReadString(r);
+            var key = ReadName(r);
             if (!map.TryAdd(key, readValue(r)))
                 throw new FcsFormatException($"Duplicate property '{key}'.", at);
         }
@@ -252,6 +252,17 @@ public static class FcsReader
         Span<byte> bytes = length <= 1024 ? stackalloc byte[length] : new byte[length];
         r.BaseStream.ReadExactly(bytes);
         return LosslessUtf8.GetString(bytes);
+    }
+
+    /// <summary>
+    /// <see cref="ReadString"/> for a field or reference list name, which records share (<see cref="FieldNames"/>).
+    /// </summary>
+    static string ReadName(BinaryReader r)
+    {
+        int length = ReadCount(r);
+        Span<byte> bytes = length <= 1024 ? stackalloc byte[length] : new byte[length];
+        r.BaseStream.ReadExactly(bytes);
+        return FieldNames.Get(bytes);
     }
 
     /// <summary>

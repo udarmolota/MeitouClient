@@ -17,11 +17,12 @@ sealed class LoadingHost(GameHost host)
     /// The steps of a start, in order, with their shown names and weights in the bar (measured seconds on an RTX 4070 machine, a cold start at The
     /// Hub; "view" holds the warm-up, whose bar follows <see cref="WarmProgress"/>); the bar's share of a step is its weight over the sum. The
     /// renderer's steps are named by WorldFrame.CreateGpu. "colourmap" comes only on a start that has to encode the terrain colour cache (the first),
-    /// so its share is kept small though it then takes the longest.
+    /// so its share is kept small though it then takes the longest; "colourfirst" is the same work before the world is read, on a machine short of
+    /// memory (TerrainColourCache.EncodeBeforeWorld).
     /// </summary>
     static readonly (string Step, string Label, double Seconds)[] StartSteps =
     [
-        ("scene", "the world", 0.5), ("terrain", "terrain", 0.3), ("colourmap", "terrain colour map (first start only)", 0.3),
+        ("colourfirst", "terrain colour map (first start only)", 0.1), ("scene", "the world", 0.5), ("terrain", "terrain", 0.3), ("colourmap", "terrain colour map (first start only)", 0.3),
         ("biomes", "terrain textures", 2.0), ("sky", "sky", 0.25), ("weather", "weather", 0.15),
         ("particles", "weather effects", 0.2), ("water", "water", 0.6), ("reflections", "water", 0.1),
         ("objects", "buildings", 0.4), ("foliage", "foliage", 0.35),

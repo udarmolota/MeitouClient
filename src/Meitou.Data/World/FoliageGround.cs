@@ -324,12 +324,32 @@ public sealed class FoliageOverlay
 public sealed class FoliageBiomeMap(int size, byte[] rgba)
 {
     /// <summary>
-    /// Reads the biome map (the install's, or an enabled mod's copy).
+    /// The map <see cref="Open"/> read last with its file's path and write time, while anything still uses it; guarded by <see cref="OpenLock"/>.
+    /// </summary>
+    static (string Path, DateTime Written, WeakReference<FoliageBiomeMap> Map)? s_opened;
+
+    /// <summary>
+    /// Guards <see cref="s_opened"/>.
+    /// </summary>
+    static readonly Lock OpenLock = new();
+
+    /// <summary>
+    /// The biome map (the install's, or an enabled mod's copy). Its readers share one map (4 MB), which never changes: each foliage worker had its
+    /// own.
     /// </summary>
     public static FoliageBiomeMap Open(GameInstall install)
     {
-        var image = TextureLoader.LoadImage(File.ReadAllBytes(TerrainMaps.BiomeMapPath(install)));
-        return new FoliageBiomeMap(image.Width, image.Pixels);
+        string path = TerrainMaps.BiomeMapPath(install);
+        lock (OpenLock)
+        {
+            var written = File.GetLastWriteTimeUtc(path);
+            if (s_opened is { } last && last.Path == path && last.Written == written && last.Map.TryGetTarget(out var shared)) return shared;
+
+            var image = TextureLoader.LoadImage(File.ReadAllBytes(path));
+            var map = new FoliageBiomeMap(image.Width, image.Pixels);
+            s_opened = (path, written, new WeakReference<FoliageBiomeMap>(map));
+            return map;
+        }
     }
 
     /// <summary>

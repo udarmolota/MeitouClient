@@ -118,7 +118,8 @@ by the last upload step of a stored BC upload), the GI terrain grid's samples (o
 so its length is never the logical size (pass counts; `DdsFile.TrailingBytes` is meaningless on a pooled file); return it in a `finally` or at the
 one point after its last reader, never while anything keeps it; a buffer that is dropped instead (a texture never pumped) just goes to the GC.
 These, the terrain levels (`TerrainTextures.Mips`, `Cut`, `CutBlocks`) and the impostor reader's scratch rent from `BoundedBytePool.Streaming`:
-power-of-two arrays (a 4.2 MB file rents 8 MB), at most 256 MB idle; a return over that goes to the GC. `ArrayPool<byte>.Shared` held them per core
+power-of-two arrays (a 4.2 MB file rents 8 MB), at most 256 MB idle (64 MB under 12 GB of
+memory, `ShortMemory`); a return over that goes to the GC. `ArrayPool<byte>.Shared` held them per core
 and kept them: **Observed** (#1352, heap dumps, a player save, vanilla, RTX 4070) 581 MB idle in it after warm-up and 673 MB after 30 min of play.
 Navmesh tile building (`NavCompactField`, `NavSpanField`, `NavTileSpans`, `NavTileRegions`, `NavWatershed`) likewise uses `NavTilePool` (128 MB
 shared idle cap, cleared when `NavBuildQueue` empties) instead of `ArrayPool<T>.Shared` and `[ThreadStatic]` scratch: **Observed** (5 built zones,

@@ -64,6 +64,34 @@ static class TerrainColourCache
     public static bool Missing(GameInstall install) => Uncached(install).Length > 0;
 
     /// <summary>
+    /// Tiles between two collections in <see cref="EncodeBeforeWorld"/>: each leaves about 30 MB of large arrays.
+    /// </summary>
+    const int TilesPerCollection = 8;
+
+    /// <summary>
+    /// Whether the start should call <see cref="EncodeBeforeWorld"/>, not encode the tiles beside the world's load: tiles are missing and the machine
+    /// is short of memory (<see cref="ShortMemory"/>).
+    /// </summary>
+    public static bool WantedBeforeWorld(GameInstall install) => ShortMemory.IsShort && Missing(install);
+
+    /// <summary>
+    /// Encodes the missing tiles one at a time and collects their garbage as it goes (worker thread), before the world's files are read: beside the
+    /// world's load their garbage adds up on phones. A tile unfit for blocks is left to the window to report.
+    /// </summary>
+    public static void EncodeBeforeWorld(GameInstall install)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var missing = Uncached(install);
+        for (int i = 0; i < missing.Length; i++)
+        {
+            try { Get(missing[i]); }
+            catch (Exception e) when (e is IOException or InvalidDataException) { }
+            if ((i + 1) % TilesPerCollection == 0 || i == missing.Length - 1) GC.Collect();
+        }
+        Console.WriteLine($"colour    {missing.Length} terrain colour tiles encoded to BC3 and cached in {watch.ElapsedMilliseconds} ms, before the world");
+    }
+
+    /// <summary>
     /// Encodes and writes every tile without a cache file (worker thread); returns how many. A tile unfit for blocks is left to the window to report.
     /// </summary>
     public static int EncodeMissing(GameInstall install)

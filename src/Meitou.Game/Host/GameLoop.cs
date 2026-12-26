@@ -341,6 +341,11 @@ sealed class GameLoop(GameHost host)
     Task<WorldScene?>? _sceneRead;
 
     /// <summary>
+    /// The first start's terrain colour tiles encoded before <see cref="_sceneRead"/> begins, on a machine short of memory; else null.
+    /// </summary>
+    Task? _colourFirst;
+
+    /// <summary>
     /// The screen mode the window takes when it first gets the focus (<see cref="ApplyModeOnFocus"/>); null when none waits.
     /// </summary>
     ScreenMode? _modeOnFocus;
@@ -405,7 +410,13 @@ sealed class GameLoop(GameHost host)
         // The game's methods compiled ahead, from now on (with code mods: once they are initialized), behind the loading.
         if (!host.GameOptions.NoPrecompile) host.Modding.StartWarmup();
         // The world's files are read on a worker from here on: while the window and the device are made, then behind the loading screen.
-        _sceneRead = host.LoadScene is { } readScene ? Task.Run(readScene) : null;
+        // With little memory a first start encodes the terrain's colour tiles before that, alone.
+        if (host.LoadScene is { } readScene)
+        {
+            if (!host.WorldOptions.NoTextures && TerrainColourCache.WantedBeforeWorld(host.Install))
+                _colourFirst = Task.Run(() => TerrainColourCache.EncodeBeforeWorld(host.Install));
+            _sceneRead = _colourFirst is { } first ? first.ContinueWith(_ => readScene(), TaskScheduler.Default) : Task.Run(readScene);
+        }
         // The title's character comes from the save Continue loads: read on a worker from the start too, it was 1 to 3 s of the title's boot.
         if (host.GameOptions.BootsToTitle && host.StartSave is null) Title.TitleScreen.PrefetchTitleSave(host.Install);
         host.Sound.BeginAudio();
@@ -550,6 +561,11 @@ sealed class GameLoop(GameHost host)
         {
             if (_sceneRead is not null)
             {
+                if (_colourFirst is { IsCompleted: false } colour)
+                {
+                    host.Loader.LoadingStep("colourfirst");
+                    host.Loader.AwaitLoading(colour);
+                }
                 host.Loader.LoadingStep("scene");
                 if (host.Loader.AwaitLoading(_sceneRead) is not { } loaded) return 1;
                 host.Scene = host.OwnedScene = loaded;

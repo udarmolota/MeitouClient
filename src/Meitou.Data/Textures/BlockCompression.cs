@@ -87,22 +87,27 @@ public static class BlockCompression
     /// <summary>
     /// Encodes RGBA8 pixels as BC1 (alpha ignored, four-colour blocks).
     /// </summary>
-    public static byte[] EncodeBc1(ReadOnlySpan<byte> rgba, int width, int height) => Encode(rgba, width, height, alpha: false);
+    public static byte[] EncodeBc1(ReadOnlySpan<byte> rgba, int width, int height) => Encode(rgba.ToArray(), width, height, alpha: false);
 
     /// <summary>
     /// Encodes RGBA8 pixels as BC3.
     /// </summary>
-    public static byte[] EncodeBc3(ReadOnlySpan<byte> rgba, int width, int height) => Encode(rgba, width, height, alpha: true);
+    public static byte[] EncodeBc3(ReadOnlySpan<byte> rgba, int width, int height) => Encode(rgba.ToArray(), width, height, alpha: true);
 
     /// <summary>
-    /// Encodes <paramref name="rgbaSpan"/> into BC1 blocks, or BC3 ones when <paramref name="alpha"/>; edge blocks repeat the last row and column.
+    /// <see cref="EncodeBc3(ReadOnlySpan{byte}, int, int)"/> of an array, read in place: the span's pixels are copied first (the parallel rows cannot
+    /// hold a span), as much garbage again as the picture.
+    /// </summary>
+    public static byte[] EncodeBc3(byte[] rgba, int width, int height) => Encode(rgba, width, height, alpha: true);
+
+    /// <summary>
+    /// Encodes <paramref name="rgba"/> into BC1 blocks, or BC3 ones when <paramref name="alpha"/>; edge blocks repeat the last row and column.
     /// Block rows run in parallel.
     /// </summary>
-    static byte[] Encode(ReadOnlySpan<byte> rgbaSpan, int width, int height, bool alpha)
+    static byte[] Encode(byte[] rgba, int width, int height, bool alpha)
     {
         int bw = (width + 3) / 4, bh = (height + 3) / 4, stride = alpha ? 16 : 8;
         var result = new byte[bw * bh * stride];
-        var rgba = rgbaSpan.ToArray();
         Parallel.For(0, bh, by =>
         {
             Span<byte> px = stackalloc byte[64];

@@ -325,12 +325,12 @@ static class WorldGpuBuilder
     }
 
     /// <summary>
-    /// The lamps (docs/render-lights.md), including room lights, and the buildings' effects, read on workers from one level load.
+    /// The lamps (docs/render-lights.md), including room lights, and the buildings' effects, read on workers from the scene's levels.
     /// </summary>
     static void CreateLamps(GpuBuild b, WorldGpu gpu)
     {
         if (b.Scene.Database is not { } lampDb || b.Scene.Heightmap is not { } lampMap) return;
-        var levels = LaidLevels(lampDb, b.Install);
+        var levels = LaidLevels(b.Scene, lampDb, b.Install);
 
         gpu.Lamps = new WorldLamps(b.Context, () => WorldLights.ForWorld(lampDb, levels.Value.Levels, lampMap.HeightAt, levels.Value.Layouts))
         {
@@ -340,17 +340,23 @@ static class WorldGpuBuilder
     }
 
     /// <summary>
-    /// The level data with its building layouts as the scene's objects lay them out, read once on first use: the swaps applied (a swapped building
-    /// or piece of furniture brings its own lamps and effects) and the residents' ruins.
+    /// The level data with its building layouts as the scene's objects lay them out: the swaps applied (a swapped building or piece of furniture
+    /// brings its own lamps and effects) and the residents' ruins. The scene's own when it has objects (a second copy took about 200 MB), else read
+    /// once on first use.
     /// </summary>
-    internal static Lazy<(WorldLevelData Levels, BuildingLayouts Layouts)> LaidLevels(Data.GameDatabase db, GameInstall install) => new(() =>
+    internal static Lazy<(WorldLevelData Levels, BuildingLayouts Layouts)> LaidLevels(WorldScene scene, Data.GameDatabase db, GameInstall install)
     {
-        var levels = WorldLevelData.Load(install, includeInteriors: true);
-        var layouts = new BuildingLayouts(db, levels.Interiors);
-        levels.ApplyBuildingSwaps(db, layouts);
-        ResidentRuins.Apply(db, levels, layouts);
-        return (levels, layouts);
-    });
+        if (scene.Objects is { } objects) return new((objects.Levels, objects.Layouts));
+
+        return new(() =>
+        {
+            var levels = WorldLevelData.Load(install, includeInteriors: true);
+            var layouts = new BuildingLayouts(db, levels.Interiors);
+            levels.ApplyBuildingSwaps(db, layouts);
+            ResidentRuins.Apply(db, levels, layouts);
+            return (levels, layouts);
+        });
+    }
 
     /// <summary>
     /// The buildings' effects of the whole world (docs/formats/lights.md "Effects on buildings"), read on a worker.

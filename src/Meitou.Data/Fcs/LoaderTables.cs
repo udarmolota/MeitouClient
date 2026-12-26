@@ -81,7 +81,7 @@ internal sealed class LoaderTables(LoaderStream stream, LoaderBuffer values)
             bool repeats = _stream.Failed;
             _keys.ReadString(_stream, 0, KeySize, _keyLength);
             read.Read(_stream);
-            string key = _keys.CString(0);
+            string key = _keys.CName(0);
             if (FcsGameLoader.Passes(filter, key)) into[key] = value(read);
             if (repeats) break;
         }
@@ -99,7 +99,7 @@ internal sealed class LoaderTables(LoaderStream stream, LoaderBuffer values)
             bool repeats = _stream.Failed;
             _keys.ReadString(_stream, 0, KeySize, _keyLength);
             string value = ReadValue();
-            string key = _keys.CString(0);
+            string key = _keys.CName(0);
             if (FcsGameLoader.Passes(filter, key)) into[key] = value;
             if (repeats) break;
         }

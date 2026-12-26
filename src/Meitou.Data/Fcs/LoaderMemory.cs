@@ -160,12 +160,22 @@ internal sealed class LoaderBuffer(int size)
     /// The bytes from <paramref name="offset"/> up to the first NUL, decoded with <see cref="LosslessUtf8"/>; throws
     /// <see cref="UnreadValueException"/> when a byte before it was never written or no NUL comes before the buffer's end.
     /// </summary>
-    public string CString(int offset)
+    public string CString(int offset) => LosslessUtf8.GetString(CBytes(offset));
+
+    /// <summary>
+    /// <see cref="CString"/> for a field or reference list name, which records share (<see cref="FieldNames"/>).
+    /// </summary>
+    public string CName(int offset) => FieldNames.Get(CBytes(offset));
+
+    /// <summary>
+    /// The bytes from <paramref name="offset"/> up to the first NUL, throwing as <see cref="CString"/> does.
+    /// </summary>
+    ReadOnlySpan<byte> CBytes(int offset)
     {
         for (int i = offset; i < _bytes.Length; i++)
         {
             if (!_known[i]) throw new UnreadValueException();
-            if (_bytes[i] == 0) return LosslessUtf8.GetString(_bytes.AsSpan(offset, i - offset));
+            if (_bytes[i] == 0) return _bytes.AsSpan(offset, i - offset);
         }
 
         throw new UnreadValueException();
