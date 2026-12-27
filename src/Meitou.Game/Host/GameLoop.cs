@@ -116,6 +116,16 @@ sealed class GameLoop(GameHost host)
     readonly SettingsChangeLog _settingsLog = new();
 
     /// <summary>
+    /// The keys this run does not write to the settings: <see cref="_runOnly"/>, and with <c>--save-graphics</c> the session's rows only.
+    /// </summary>
+    HashSet<string> _unsaved = [];
+
+    /// <summary>
+    /// <c>--save-graphics</c>: the keys the launcher's options set, saved with this run's values (<see cref="SaveLaunchGraphics"/>).
+    /// </summary>
+    HashSet<string> _launchRows = [];
+
+    /// <summary>
     /// The keys this run leaves as saved (<see cref="RunOnlySettings.Keys"/>).
     /// </summary>
     HashSet<string> _runOnly = [];
@@ -718,10 +728,12 @@ sealed class GameLoop(GameHost host)
     {
         _switches = WorldFrame.LiveSwitches(host.WorldOptions, () => host.Gpu, () => host.Camera, () => host.Render);
         _meitou = new MeitouToggle(_switches);
-        _lowEnd = Environment.GetCommandLineArgs().Contains("--low-end") || host.GameOptions.BenchmarkBaseline
-            || host.GameOptions.Benchmark is not null;
+        _lowEnd = Environment.GetCommandLineArgs().Contains("--low-end") && host.GameOptions.SaveGraphics is null
+            || host.GameOptions.BenchmarkBaseline || host.GameOptions.Benchmark is not null;
         _runOnly = RunOnlySettings.Keys(_switches);
+        _unsaved = _runOnly;
         _presetRunOnly = RunOnlySettings.LeavesPresetAlone(_switches, _runOnly);
+        if (host.GameOptions.SaveGraphics is { } save) KeepLaunchGraphics(save);
         if (_overlay is null) return;
         var values = WorldFrame.CreateSettingsPanel(_overlay, host.Gpu, host.Render,
             getHour: () => (float)host.Session.Clock.HourOfDay,
@@ -756,12 +768,42 @@ sealed class GameLoop(GameHost host)
     }
 
     /// <summary>
+    /// <c>--save-graphics</c>: the rows the launcher's options (or its whole preset) set are not read from the saved settings, but written to them.
+    /// </summary>
+    void KeepLaunchGraphics(LaunchGraphics save)
+    {
+        _launchRows = RunOnlySettings.OptionRows(_switches, Environment.GetCommandLineArgs());
+        if (host.WorldOptions.Post.Upscale.Explicit) _launchRows.Add(WorldFrame.UpscalerSliders[1]);
+        if (save.Preset) _launchRows.UnionWith(LaunchGraphics.PresetRows(_switches));
+        _runOnly = [.. RunOnlySettings.SessionSliders, .. _launchRows];
+        _unsaved = RunOnlySettings.SessionSliders;
+        _presetRunOnly = false;
+    }
+
+    /// <summary>
+    /// <c>--save-graphics</c>, once the saved settings and the launcher's options are applied: writes them at once, so a crash later in the run keeps
+    /// them, and tells the launcher (<see cref="LaunchGraphics.FileName"/>).
+    /// </summary>
+    void SaveLaunchGraphics(LaunchGraphics save)
+    {
+        // A row the panel lacks in this run (the Meitou cascades' without the Meitou shadows) must not keep an earlier preset's value.
+        foreach (string row in _launchRows) host.Config.Graphics.Remove(row);
+        StoreGraphics();
+        if (save.Preset && host.Gpu.Shadow is { } shadow)
+            host.Config.Graphics.TryAdd(WorldFrame.ShadowFilterSlider, shadow.FilterQuality);
+
+        if (host.GameOptions.FpsLimit is { } limit) host.Config.FpsLimit = limit;
+        host.Config.Save();
+        save.WriteDone(host.Config, _launchRows);
+    }
+
+    /// <summary>
     /// Whether the command line overrides <paramref name="label"/> for this run, so neither saved graphics values nor the saved quality preset
     /// should move it.
     /// </summary>
     bool SliderOverridden(string label) =>
         _runOnly.Contains(label)
-        || (host.WorldOptions.Post.Upscale.Explicit && WorldFrame.UpscalerSliders.Contains(label));
+        || (host.WorldOptions.Post.Upscale.Explicit && host.GameOptions.SaveGraphics is null && WorldFrame.UpscalerSliders.Contains(label));
 
     /// <summary>
     /// The saved sliders, the look the command line chose, then the saved switches and preset.
@@ -780,6 +822,7 @@ sealed class GameLoop(GameHost host)
         if (_panel is not null && !_lowEnd) ApplySavedSwitches(args);
         if (host.GameOptions.BenchmarkBaseline) _panel?.Tiers.ApplyBenchmarkBaseline();
         if (host.GameOptions.Benchmark is { } tier) ApplyBenchmarkTier(tier);
+        if (_panel is not null && host.GameOptions.SaveGraphics is { } save) SaveLaunchGraphics(save);
         if (_panel is not null) Console.WriteLine(_panel.Tiers.StartLine());
     }
 
@@ -789,7 +832,7 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     void ApplyCommandLineLook()
     {
-        if (CommandLineLook() is not (true, var faithfulLook)) return;
+        if (host.GameOptions.SaveGraphics is not null || CommandLineLook() is not (true, var faithfulLook)) return;
 
         _savedLook = (host.Config.FaithfulLook, true);
         host.Config.FaithfulLook = faithfulLook;
@@ -814,7 +857,9 @@ sealed class GameLoop(GameHost host)
                 choice.Set(Math.Clamp(c, choice.Min, choice.Max));
         }
 
-        if (!RunOnlySettings.SwitchesOnCommandLine(args)) _panel.Tiers.ApplySavedPreset(SliderOverridden);
+        // The launcher's preset replaces the saved one (--save-graphics).
+        if (host.GameOptions.SaveGraphics is not { Preset: true } && !RunOnlySettings.SwitchesOnCommandLine(args))
+            _panel.Tiers.ApplySavedPreset(SliderOverridden);
     }
 
     /// <summary>
@@ -2979,27 +3024,32 @@ sealed class GameLoop(GameHost host)
         _savedVSync = _display.VSync;
         _savedFullScreen = fullScreen;
         _initialFpsLimit = _fpsLimit;
-        if (_panel is not null && !_lowEnd)
-        {
-            foreach (var slider in _panel.Sliders)
-            {
-                if (!_runOnly.Contains(slider.Label) && !host.AgentGraphics.GfxRunOnly.Contains(slider.Label))
-                    host.Config.Graphics[slider.Label] = slider.Get();
-            }
-
-            foreach (var toggle in _panel.Toggles)
-            {
-                if (!_runOnly.Contains(SwitchKey(toggle.Label)) && !host.AgentGraphics.GfxRunOnly.Contains(toggle.Label))
-                    host.Config.Graphics[SwitchKey(toggle.Label)] = toggle.Get() ? 1 : 0;
-            }
-
-            if (!_presetRunOnly) _panel.Tiers.SavePreset();
-        }
+        if (_panel is not null && !_lowEnd) StoreGraphics();
         host.Config.Bindings = host.Session.Bindings.ToDictionary();
         host.Config.ModBindings = host.Session.Bindings.ModChanges(host.Config.ModBindings);
         if (!host.GameOptions.LowEnd || GameOptions.LowEndKeepsUiMode || host.Player.UiMode != Data.Ui.UiMode.Faithful)
             host.Config.UiMode = host.Player.UiMode;   // --low-end's Faithful UI is for the run
         SaveConfig();
+    }
+
+    /// <summary>
+    /// The panel's rows into the config's <c>graphics</c>, but those of this run alone (<see cref="_unsaved"/>), and the preset they sit at.
+    /// </summary>
+    void StoreGraphics()
+    {
+        foreach (var slider in _panel!.Sliders)
+        {
+            if (!_unsaved.Contains(slider.Label) && !host.AgentGraphics.GfxRunOnly.Contains(slider.Label))
+                host.Config.Graphics[slider.Label] = slider.Get();
+        }
+
+        foreach (var toggle in _panel.Toggles)
+        {
+            if (!_unsaved.Contains(SwitchKey(toggle.Label)) && !host.AgentGraphics.GfxRunOnly.Contains(toggle.Label))
+                host.Config.Graphics[SwitchKey(toggle.Label)] = toggle.Get() ? 1 : 0;
+        }
+
+        if (!_presetRunOnly) _panel.Tiers.SavePreset();
     }
 
     /// <summary>

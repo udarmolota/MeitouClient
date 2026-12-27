@@ -306,6 +306,7 @@ static class WorldGpuBuilder
     {
         var o = b.Options;
         b.Step("particles");
+        if (o.WeatherParticles is { } weather) WorldFrame.SetWeatherParticles(gpu, o.Post, weather);
         if (o.NoParticles || b.Scene.Database is not { } effectsDb) return;
 
         var watch = Stopwatch.StartNew();

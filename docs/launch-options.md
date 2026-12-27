@@ -237,6 +237,7 @@ run lists none; only their managed wrapper assemblies are mapped).
 | Option | Value | Default | What it does |
 |---|---|---|---|
 | `--fps-limit <n>` | integer | `150` (`meitou.user.json`) | Caps frame rate when vsync is off (`0` = unlimited). |
+| `--save-graphics <preset\|options> <id>` | kind, text | | For launchers: saves this run's graphics options and `--fps-limit` as the settings, once, instead of overriding them for the run. `preset`: every setting a preset covers takes this run's value, given or default (textures only when given); `options`: only those given. Then writes `launcher-graphics.json` beside `meitou.user.json` with the id and the saved graphics, so the launcher can tell what the player changes later. Vulkan only. |
 | `--vsync` / `--no-vsync` | | `meitou.user.json` (off) | Overrides vsync for this session. |
 | `--hdr` / `--no-hdr` | | `meitou.user.json` (off) | Enables or disables HDR10 output for this session ([post](render-post.md#hdr-output)). |
 | `--renderer <vulkan\|metal>` | `vulkan` or `metal` | `metal` in the Mac's ARM build, else `vulkan` | Chooses the graphics backend. Metal is macOS only. |
@@ -359,6 +360,7 @@ When an option maps to a settings row, it overrides that setting for the current
 | `--weather <name\|auto>` | `auto` or `WEATHER` name | `auto` | Runs the weather scheduler (`auto`) or locks a specific weather record. |
 | `--clouds <0..1>` | density | from weather | Overrides cloud cover density. |
 | `--no-particles` | | off | Disables weather particles. |
+| `--weather-particles <n>` | `0` to `4` | `3` (Meitou), `4` (Faithful) | The weather particles slider at start: `0` off, `1` quarter size, `2` half, `3` by sprite size, `4` full size. Effects placed on the map stay. |
 | `--particle-prewarm <s>` | seconds | longest particle life | Simulates particles for `s` seconds before the first frame (`0` starts empty). |
 | `--particle-density <x>` | `0.1` to `1` | `1` | Scales weather particle emission rate (effects placed on the map and on buildings keep theirs). |
 | `--no-audio` | | off | Disables all audio. |

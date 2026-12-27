@@ -470,6 +470,12 @@ sealed class WorldOptions
     public float? ParticlePrewarm;
 
     /// <summary>
+    /// <c>--weather-particles n</c>: the weather particles slider at start (0 off, 1 quarter, 2 half, 3 auto, 4 full size); null: as the other options
+    /// leave it.
+    /// </summary>
+    public int? WeatherParticles;
+
+    /// <summary>
     /// <c>--particle-density x</c>: the Tab panel's "Particle density x" at start (0.1 to 1).
     /// </summary>
     public float ParticleDensity = 1;

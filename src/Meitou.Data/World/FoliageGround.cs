@@ -310,16 +310,45 @@ public sealed class FoliageOverlay
     }
 
     /// <summary>
-    /// The zone's overlay tile as RGBA bytes.
+    /// A tile file <see cref="ReadTile"/> has read, with its write time then, and its pixels while anything still uses them; its own lock guards it.
+    /// </summary>
+    sealed class OpenedTile
+    {
+        /// <summary>
+        /// The file's write time when it was read.
+        /// </summary>
+        public DateTime Written;
+        /// <summary>
+        /// The pixels, while a reader keeps them.
+        /// </summary>
+        public WeakReference<byte[]>? Pixels;
+    }
+
+    /// <summary>
+    /// The tiles read, by file.
+    /// </summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, OpenedTile> OpenedTiles = new();
+
+    /// <summary>
+    /// The zone's overlay tile as RGBA bytes. Its readers share one copy (4 MB), which none of them changes: each foliage worker kept up to four of its
+    /// own.
     /// </summary>
     public static byte[] ReadTile(GameInstall install, ZoneCoordinate zone)
     {
         int zonesPerTile = WorldLayout.ZoneCount / TerrainMaps.OverlayTiles;
         string tile = TerrainMaps.OverlayTile(install, "new_overlay", zone.X / zonesPerTile, zone.Y / zonesPerTile);
-        var image = TextureLoader.LoadImage(File.ReadAllBytes(tile));
-        if (image.Width != TilePixels || image.Height != TilePixels)
-            throw new InvalidDataException($"Overlay tile is {image.Width}x{image.Height}, not {TilePixels}².");
-        return image.Pixels;
+        var opened = OpenedTiles.GetOrAdd(tile, _ => new OpenedTile());
+        lock (opened)
+        {
+            var written = File.GetLastWriteTimeUtc(tile);
+            if (opened.Written == written && opened.Pixels is { } kept && kept.TryGetTarget(out byte[]? shared)) return shared;
+
+            var image = TextureLoader.LoadImage(File.ReadAllBytes(tile));
+            if (image.Width != TilePixels || image.Height != TilePixels)
+                throw new InvalidDataException($"Overlay tile is {image.Width}x{image.Height}, not {TilePixels}².");
+            (opened.Written, opened.Pixels) = (written, new WeakReference<byte[]>(image.Pixels));
+            return image.Pixels;
+        }
     }
 }
 

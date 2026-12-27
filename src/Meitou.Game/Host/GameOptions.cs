@@ -556,6 +556,10 @@ sealed class GameOptions
     /// </summary>
     public bool LowEnd;
     /// <summary>
+    /// <c>--save-graphics</c>: the graphics options of this run become the saved settings; null leaves them to the run.
+    /// </summary>
+    internal LaunchGraphics? SaveGraphics;
+    /// <summary>
     /// <c>--mobile-hud</c>: the Meitou HUD's phone layout for this run (<see cref="Ui.Hud.MobileHud"/>).
     /// </summary>
     public bool MobileHud;
@@ -1053,6 +1057,7 @@ sealed class GameOptions
     public const string Usage = """
         meitou [where] [options]     boots into the world with the Kenshi camera (default --town "The Hub")
           --fps-limit <n>            frame limit when vsync is off (default 150 from meitou.user.json; 0 = unlimited)
+          --save-graphics <preset|options> <id>  saves this run's graphics options (and --fps-limit) as the settings, once
           --vsync / --no-vsync       vsync (default off)
           --seed <n>                 the world seed (default 0)
           --mods-cfg <file>          read the enabled mods from this file instead of data/mods.cfg (also MEITOU_MODS_CFG); the launcher still writes the real one
@@ -1282,7 +1287,7 @@ sealed class GameOptions
         if (g.LowEnd)
         {
             if (!LowEndKeepsUiMode) g.UiMode = Data.Ui.UiMode.Faithful;
-            g.MeitouMainMenu = false;
+            if (g.SaveGraphics is null) g.MeitouMainMenu = false;   // saved once instead (LaunchGraphics.StartWithPlainMenu)
         }
         g.ControlPort = AgentPort(g);
         CheckBenchmark(g);
@@ -2420,6 +2425,9 @@ sealed class GameOptions
         {
             case "--fps-limit":
                 g.FpsLimit = int.Parse(Next(), CultureInfo.InvariantCulture);
+                break;
+            case "--save-graphics":
+                g.SaveGraphics = LaunchGraphics.Parse(Next(), Next());
                 break;
             case "--vsync":
                 g.VSync = true;

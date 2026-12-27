@@ -20,7 +20,7 @@ recording affects the whole submitted frame; never overwrite a used DeviceBuffer
 Buffers/Textures/Samplers define owned/borrowed resource bindings. FrameScratch per-slot bump
 allocation tracks120-frame maximum+25%headroom, shrinks at>2x need; Cap overflow fails and caller
 handles it. Staging can shed unused chunks; descriptor-referenced constants retain storage.
-GpuAllocator carves 64 MB blocks; a block goes back to the driver only when empty. A refused shared block is asked for again at half the size,
+GpuAllocator carves 64 MB blocks (16 MB under 12 GB of memory, `ShortMemory`, with streamed slots in 4 MB blocks); a block goes back to the driver only when empty. A refused shared block is asked for again at half the size,
 down to the smallest that holds the request (`CreateBlockOrSmaller`; #1477: at 99% of a 2 GB card's budget a 64 MB block was refused for a 19 MB image). Streamed textures (`TextureDesc.Streamed`: world
 textures, impostor atlases) never share blocks with long-lived images: each is made on a worker (`CreateTextureOffThread`: the world texture
 caches' decode, `ImpostorTextures.MakeOffThread`), so new memory costs no frame; one of 4 MB or more gets memory of its own, freed the moment it is unloaded; the rest take slots in pools of one size each

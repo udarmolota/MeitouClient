@@ -616,6 +616,16 @@ static partial class WorldFrame
         !weatherOn ? 0 : !o.LowResParticles || o.ParticleDivisor == 1 ? 4 : o.ParticleDivisor switch { 4 => 1, 2 => 2, _ => 3 };
 
     /// <summary>
+    /// Sets the weather particles to <paramref name="position"/> of their slider (<see cref="WeatherParticlesSlider"/>).
+    /// </summary>
+    internal static void SetWeatherParticles(WorldGpu g, PostOptions o, int position)
+    {
+        g.WeatherParticles = position > 0;
+        if (position > 0)
+            (o.LowResParticles, o.ParticleDivisor) = position switch { 1 => (true, 4), 2 => (true, 2), 3 => (true, 0), _ => (false, 0) };
+    }
+
+    /// <summary>
     /// The anti-aliasing slider's value for the options: 0 none, 1 FXAA, 2 SMAA, 3.. the upscaler kinds (TAA, FSR, DLSS).
     /// </summary>
     public static int AntiAliasingSlider(PostOptions o) => o.Upscale.Kind != UpscalerKind.Off ? (int)o.Upscale.Kind + 2 : o.Smaa ? 2 : o.Fxaa ? 1 : 0;
@@ -1219,13 +1229,8 @@ static partial class WorldFrame
     /// </summary>
     internal static void AddParticleSliders(List<Slider> sliders, WorldGpu g, PostOptions options)
     {
-        sliders.Add(new Slider(ParticleSliders[0], 0, 4, () => WeatherParticlesSlider(g.WeatherParticles, options), v =>
-        {
-            int i = (int)MathF.Round(v);
-            g.WeatherParticles = i > 0;
-            if (i > 0)
-                (options.LowResParticles, options.ParticleDivisor) = i switch { 1 => (true, 4), 2 => (true, 2), 3 => (true, 0), _ => (false, 0) };
-        }, "0"));
+        sliders.Add(new Slider(ParticleSliders[0], 0, 4, () => WeatherParticlesSlider(g.WeatherParticles, options),
+            v => SetWeatherParticles(g, options, (int)MathF.Round(v)), "0"));
         sliders.Add(new Slider(ParticleSliders[1], 0.1f, 1, () => g.ParticleDensity, v => g.ParticleDensity = MathF.Round(v * 20) / 20, "0.00"));
     }
 

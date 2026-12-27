@@ -44,8 +44,17 @@ static class RunOnlySettings
     /// </summary>
     internal static HashSet<string> Keys(IReadOnlyList<Enhancement> switches)
     {
-        var args = Environment.GetCommandLineArgs();
-        var keys = new HashSet<string>(SessionSliders);
+        var keys = OptionRows(switches, Environment.GetCommandLineArgs());
+        keys.UnionWith(SessionSliders);
+        return keys;
+    }
+
+    /// <summary>
+    /// The <c>graphics</c> keys the options of <paramref name="args"/> set (<see cref="Keys"/> without the session's rows).
+    /// </summary>
+    internal static HashSet<string> OptionRows(IReadOnlyList<Enhancement> switches, string[] args)
+    {
+        var keys = new HashSet<string>();
         if (args.Contains("--bloom"))
         {
             keys.Add(WorldFrame.BloomStrengthSlider);

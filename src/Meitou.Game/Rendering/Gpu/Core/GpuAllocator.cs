@@ -1,3 +1,4 @@
+using Meitou.Data;
 using Silk.NET.Vulkan;
 
 namespace Meitou.Game.Rendering.Gpu.Core;
@@ -247,6 +248,18 @@ public sealed unsafe class GpuAllocator : IDisposable
     /// </summary>
     public const ulong DefaultBlockSize = 64UL * 1024 * 1024;
     /// <summary>
+    /// The block size on a machine short of memory (16 MB): the room left in the blocks, and the spares, are memory the game goes without there.
+    /// </summary>
+    const ulong ShortMemoryBlockBytes = 16UL << 20;
+    /// <summary>
+    /// The bytes of streamed slots a block holds on a machine short of memory (4 MB): there is a pool for each slot size, most with little in it.
+    /// </summary>
+    const ulong ShortMemorySlotBlockBytes = 4UL << 20;
+    /// <summary>
+    /// The size of a shared block on this machine: <see cref="DefaultBlockSize"/>, or less when it is short of memory (<see cref="ShortMemory"/>).
+    /// </summary>
+    internal static ulong SharedBlockBytes => ShortMemory.IsShort ? ShortMemoryBlockBytes : DefaultBlockSize;
+    /// <summary>
     /// The smallest device-local host-visible heap counted as resizable BAR (1 GB).
     /// </summary>
     const ulong RebarMinHeap = 1UL << 30;
@@ -279,6 +292,10 @@ public sealed unsafe class GpuAllocator : IDisposable
     /// The size of a pooled block in bytes.
     /// </summary>
     readonly ulong _blockSize;
+    /// <summary>
+    /// About how many bytes of streamed slots a block holds (<see cref="PlacementOf"/>).
+    /// </summary>
+    readonly ulong _slotBlockBytes;
     /// <summary>
     /// A small integrated device-local heap with a separate system heap to share (<see cref="IsSmallIntegratedHeap"/>).
     /// </summary>
@@ -365,7 +382,8 @@ public sealed unsafe class GpuAllocator : IDisposable
         _vk = dev.Vk;
         _vk.GetPhysicalDeviceMemoryProperties(dev.PhysicalDevice, out _memProps);
         _smallIntegratedHeap = IsSmallIntegratedHeap(dev, in _memProps);
-        _blockSize = _smallIntegratedHeap ? Math.Min(blockSize, SmallHeapBlockBytes) : blockSize;
+        _blockSize = Math.Min(blockSize, _smallIntegratedHeap ? SmallHeapBlockBytes : SharedBlockBytes);
+        _slotBlockBytes = _smallIntegratedHeap ? SmallHeapSlotBlockBytes : ShortMemory.IsShort ? ShortMemorySlotBlockBytes : SlotBlockBytes;
         Transient = new TransientImagePool(dev, this);
     }
 
@@ -736,8 +754,7 @@ public sealed unsafe class GpuAllocator : IDisposable
         if (slot > 0)
             size = slot;   // every allocation of the pool is a whole slot: a freed one is exactly the room the next needs
 
-        ulong slotBlock = _smallIntegratedHeap ? SmallHeapSlotBlockBytes : SlotBlockBytes;
-        ulong block = dedicated ? size : slot > 0 ? slot * Math.Max(slotBlock / slot, 1) : _blockSize;
+        ulong block = dedicated ? size : slot > 0 ? slot * Math.Max(_slotBlockBytes / slot, 1) : _blockSize;
         return new Placement(dedicated, optimal, slot, block, size, alignment);
     }
 

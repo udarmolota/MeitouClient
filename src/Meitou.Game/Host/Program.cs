@@ -122,6 +122,7 @@ static class Program
         Rendering.Characters.ArmourClipFix.Enabled = config.FixArmourClipping;
         Data.Gameplay.ItemColours.ApplyMode(config.LocalGearDyeMode());
         Rendering.Ui.UiFontFallbacks.UseInstall(install.Root);   // Meitou mode draws Chinese, Japanese and Korean mod text (docs/formats/mygui.md)
+        if (game.LowEnd && game.SaveGraphics is not null) LaunchGraphics.StartWithPlainMenu(config);
         RestoreTextureQuality(args, game, world, config);
         Title.TitleSpots.PlaceTitle(game, world, install, config);
         return RunGame(install, game, rest, world, config, splash);
@@ -340,7 +341,7 @@ static class Program
     {
         // The saved texture quality before the world loads: the terrain's layer arrays are sized from it once.
         // --texture-quality, --low-end and --benchmark-baseline choose it for this run instead.
-        if (!args.Contains("--low-end") && !game.BenchmarkBaseline && game.Benchmark is null)
+        if ((!args.Contains("--low-end") || game.SaveGraphics is not null) && !game.BenchmarkBaseline && game.Benchmark is null)
         {
             static int Clamp(float v) => Math.Clamp((int)MathF.Round(v), 0, Data.Textures.TextureQuality.Maximum);
             bool globalFlag = args.Contains("--texture-quality");
@@ -362,7 +363,8 @@ static class Program
                 world.ObjectTextureQuality = savedObject;
         }
 
-        ReadSavedWaterSizes(world, config, args);
+        // --save-graphics preset: the sizes are the preset's, not those saved before it.
+        if (game.SaveGraphics is not { Preset: true }) ReadSavedWaterSizes(world, config, args);
     }
 
     /// <summary>

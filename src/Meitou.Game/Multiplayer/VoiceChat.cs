@@ -45,9 +45,14 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     const double VadHoldoverSeconds = 0.35;
 
     /// <summary>
-    /// Minimum pause between retries when opening a microphone device fails.
+    /// The pause before the first retry when opening a microphone device fails; it doubles with each failure up to <see cref="MaxOpenRetrySeconds"/>.
     /// </summary>
     const double OpenRetrySeconds = 3.0;
+
+    /// <summary>
+    /// The longest pause between retries: without a microphone, or permission for it (Android), each try writes errors to the system's log.
+    /// </summary>
+    const double MaxOpenRetrySeconds = 300.0;
 
     /// <summary>
     /// Distance at which camera height begins softly attenuating voices in camera-listener mode.
@@ -168,6 +173,11 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     /// Whether an open failure has already been logged for the current device attempt.
     /// </summary>
     bool _loggedOpenError;
+
+    /// <summary>
+    /// The pause before the next try to open the microphone, in seconds.
+    /// </summary>
+    double _openRetrySeconds = OpenRetrySeconds;
 
     /// <summary>
     /// Whether the server this client is connected to has proximity voice chat enabled.
@@ -505,6 +515,7 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
         _attached = connection;
         _audio = audio;
         _wantedDevice = config.VoiceInputDevice;
+        _openRetrySeconds = OpenRetrySeconds;
         _deviceChangeRequested = false;
         _loggedOpenError = false;
         connection.OnVoice = audio.Voice.Push;
@@ -706,7 +717,7 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
     }
 
     /// <summary>
-    /// Ensures the OpenAL capture device is open on the requested input device, backing off briefly on failure.
+    /// Ensures the OpenAL capture device is open on the requested input device, trying again less and less often on failure.
     /// </summary>
     bool EnsureCaptureOpen(AudioCapture capture, long now, ref long nextOpenTryAt)
     {
@@ -714,6 +725,8 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
         {
             _deviceChangeRequested = false;
             _loggedOpenError = false;
+            _openRetrySeconds = OpenRetrySeconds;
+            nextOpenTryAt = 0;
             capture.Close();
         }
 
@@ -723,11 +736,13 @@ sealed class VoiceChat(PlayerInterface player) : IDisposable
         if (capture.Open(_wantedDevice))
         {
             _loggedOpenError = false;
+            _openRetrySeconds = OpenRetrySeconds;
             Console.WriteLine($"voice     input on {capture.OpenedDeviceName}");
             return true;
         }
 
-        nextOpenTryAt = now + (long)(OpenRetrySeconds * Stopwatch.Frequency);
+        nextOpenTryAt = now + (long)(_openRetrySeconds * Stopwatch.Frequency);
+        _openRetrySeconds = Math.Min(_openRetrySeconds * 2, MaxOpenRetrySeconds);
         if (!_loggedOpenError)
         {
             _loggedOpenError = true;

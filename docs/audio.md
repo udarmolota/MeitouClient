@@ -604,8 +604,8 @@ loud sum down instead of hard-clipping it at the 16-bit conversion.
 
 Starting a sound is the real cost of a big fight: opening a Vorbis stream (its codebooks) took about 1.7 ms and every voice decoded its clip again, so
 hundreds of footsteps, swings and hits a second overran the audio thread (**Observed** with `meitou-tools audio render`: 700 hits and grunts in 8 s cost 1.7 s
-of mixing). Clips up to 20 s are decoded once and shared by their voices (`PcmCache`, up to 256 MB; longer clips, the music and anything past the budget
-stream as before): the same render takes 0.57 s, about 0.3 ms a sound once its clip is decoded. A capped voice on shared samples catches up by moving its place.
+of mixing). Clips up to 20 s are decoded once and shared by their voices (`PcmCache`, up to 256 MB, 64 MB under 12 GB of memory; past that the clips
+not played for the longest time go; longer clips and the music stream as before): the same render takes 0.57 s, about 0.3 ms a sound once its clip is decoded. A capped voice on shared samples catches up by moving its place.
 
 ### Playback limits
 

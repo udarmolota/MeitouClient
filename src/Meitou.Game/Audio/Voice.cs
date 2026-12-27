@@ -1,3 +1,4 @@
+using Meitou.Data;
 namespace Meitou.Game.Audio;
 
 /// <summary>
@@ -365,7 +366,8 @@ sealed record MediaClip(uint Id, byte[] Ogg, int Channels, int SampleRate, int F
 /// <summary>
 /// Short clips decoded once, their samples shared by every voice that plays them (docs/audio.md "Voice cap"): opening a Vorbis stream (its codebooks)
 /// costs about 1.7 ms and decoding it again more, per sound, which a big fight's hundreds of footsteps, swings and hits a second cannot afford on the
-/// audio thread. A clip longer than <see cref="MaxSeconds"/> (beds, music) or past <see cref="BudgetBytes"/> streams instead. The audio thread only.
+/// audio thread. Past <see cref="BudgetBytes"/> the clips not played for the longest time go (a voice still playing one keeps its samples). A clip
+/// longer than <see cref="MaxSeconds"/> (beds, music) streams instead. The audio thread only.
 /// </summary>
 sealed class PcmCache
 {
@@ -374,13 +376,17 @@ sealed class PcmCache
     /// </summary>
     public const double MaxSeconds = 20;
     /// <summary>
-    /// The most bytes of decoded samples kept (256 MB); a clip that would go past it streams.
+    /// The most bytes of decoded samples kept: 256 MB, 64 MB on a machine short of memory (<see cref="ShortMemory"/>).
     /// </summary>
-    public const long BudgetBytes = 256L << 20;
+    static readonly long BudgetBytes = ShortMemory.IsShort ? 64L << 20 : 256L << 20;
     /// <summary>
-    /// The decoded samples by clip id; null for a clip that streams.
+    /// The decoded samples by clip id, with the <see cref="_clock"/> of their last use; null samples for a clip that streams.
     /// </summary>
-    readonly Dictionary<uint, float[]?> _clips = [];
+    readonly Dictionary<uint, (float[]? Pcm, long Used)> _clips = [];
+    /// <summary>
+    /// Counts the uses.
+    /// </summary>
+    long _clock;
     /// <summary>
     /// The bytes of decoded samples held.
     /// </summary>
@@ -393,13 +399,40 @@ sealed class PcmCache
     {
         if (clip.Stream is not null) return null;
         if (clip.Pcm is not null) return clip.Pcm;
-        if (_clips.TryGetValue(clip.Id, out var known)) return known;
+        if (_clips.TryGetValue(clip.Id, out var known))
+        {
+            _clips[clip.Id] = (known.Pcm, ++_clock);
+            return known.Pcm;
+        }
+
         float[]? pcm = null;
         long estimate = (long)clip.Frames * clip.Channels * sizeof(float);
-        if (clip.Frames > 0 && clip.Frames <= MaxSeconds * clip.SampleRate && _bytes + estimate <= BudgetBytes) pcm = Decode(clip);
+        if (clip.Frames > 0 && clip.Frames <= MaxSeconds * clip.SampleRate && estimate <= BudgetBytes)
+        {
+            MakeRoom(estimate);
+            pcm = Decode(clip);
+        }
+
         if (pcm is not null) _bytes += (long)pcm.Length * sizeof(float);
-        _clips[clip.Id] = pcm;
+        _clips[clip.Id] = (pcm, ++_clock);
         return pcm;
+    }
+
+    /// <summary>
+    /// Drops the clips used longest ago until <paramref name="bytes"/> more fit the budget.
+    /// </summary>
+    void MakeRoom(long bytes)
+    {
+        while (_bytes + bytes > BudgetBytes)
+        {
+            uint oldest = 0;
+            long used = long.MaxValue;
+            foreach (var (id, clip) in _clips)
+                if (clip.Pcm is not null && clip.Used < used) (oldest, used) = (id, clip.Used);
+
+            if (used == long.MaxValue || !_clips.Remove(oldest, out var gone)) return;
+            _bytes -= (long)gone.Pcm!.Length * sizeof(float);
+        }
     }
 
     /// <summary>

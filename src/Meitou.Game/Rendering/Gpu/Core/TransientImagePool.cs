@@ -106,9 +106,9 @@ internal sealed unsafe class TransientImagePool : IDisposable
     const int PhaseCount = 13;
 
     /// <summary>
-    /// Minimum size of a transient aliasing block (64 MB, matching <see cref="GpuAllocator.DefaultBlockSize"/>).
+    /// Minimum size of a transient aliasing block, matching <see cref="GpuAllocator.SharedBlockBytes"/>.
     /// </summary>
-    const ulong MinBlockBytes = GpuAllocator.DefaultBlockSize;
+    static readonly ulong MinBlockBytes = GpuAllocator.SharedBlockBytes;
 
     /// <summary>
     /// Granularity used when rounding up oversized blocks (1 MB).
