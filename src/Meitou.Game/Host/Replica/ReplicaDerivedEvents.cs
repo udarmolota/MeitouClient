@@ -10,7 +10,7 @@ namespace Meitou.Game.Host.Replica;
 /// The effects a replica makes itself from the snapshots instead of receiving them (docs/replication.md "Derived effects"): what the client can see
 /// happen it produces, so the server sends only what no snapshot shows. Fed every newly shown frame (<see cref="Derive"/>), it compares each
 /// character with what it remembers of it from the frame before and makes the events the server's own kinds stand for: the impact sounds of a blow
-/// that landed or was blocked, the parry's sparks, the sound of a character going down, the pools, smears and drops of a bleeding one and the
+/// that landed, the sound of a character going down, the pools, smears and drops of a bleeding one and the
 /// splash of a hit. They are handed to the session's event queues like the server's, stamped with the tick of the frame, so the consumers
 /// (<c>CharacterAudio</c>, <c>BloodDecals</c>) cannot tell them apart.
 /// </summary>
@@ -121,6 +121,11 @@ public sealed class ReplicaDerivedEvents
     }
 
     /// <summary>
+    /// The tick the character <paramref name="id"/> was last seen fighting at; <see cref="long.MinValue"/> for never.
+    /// </summary>
+    internal long FoughtTick(CharacterId id) => _frame.Seen.TryGetValue(id, out var seen) ? seen.FoughtTick : long.MinValue;
+
+    /// <summary>
     /// The rules, or null while the game data or the animation library is not loaded.
     /// </summary>
     DerivedRules? MakeRules() => _database() is { } db && _library() is { } library ? new DerivedRules(db, library, _emit, _saw) : null;
@@ -189,6 +194,7 @@ public sealed class ReplicaDerivedEvents
         seen.Down = c.Body is { Unconscious: true } or { Dead: true };
         seen.Dead = c.Body is { Dead: true };
         seen.Threatened = c.Threatened;
+        if (c.InCombat) seen.FoughtTick = step.Tick;
         seen.CrossbowShots = c.CrossbowShots;
         RememberLayers(rules, c, seen);
         if (known && step.Ticks > 0) rules.Blood.Trail(c, seen, in step, CarrierVelocity(c), !c.CarriedBy.IsNone);

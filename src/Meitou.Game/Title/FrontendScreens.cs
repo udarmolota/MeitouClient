@@ -187,6 +187,11 @@ sealed class FrontendScreens(PlayerInterface player)
         /// A text-entry prompt in place of the text (<see cref="MessageTextInput"/>).
         /// </summary>
         public MessageTextInput? TextInput { get; init; }
+
+        /// <summary>
+        /// A scrollable list of clickable links in place of plain text (<see cref="MessageLinkList"/>).
+        /// </summary>
+        public MessageLinkList? Links { get; init; }
     }
 
     /// <summary>
@@ -251,6 +256,27 @@ sealed class FrontendScreens(PlayerInterface player)
     /// The text the game was started with to show on the title (<c>--title-notice</c>, a connection that failed), shown once in a message box.
     /// </summary>
     internal string? StartNotice { get; set; }
+
+    /// <summary>
+    /// Whether the startup warning for <c>MEITOU_DIAG_FAULT=1</c> is still waiting to show once no other message box is open.
+    /// </summary>
+    internal bool DiagFaultWarningPending { get; set; }
+
+    /// <summary>
+    /// Once a frame: shows the <c>MEITOU_DIAG_FAULT=1</c> startup warning once the interface is visible and no other message box is open.
+    /// </summary>
+    internal void Poll()
+    {
+        if (!DiagFaultWarningPending || !player.UiVisible || PendingConfirmation is not null) return;
+
+        DiagFaultWarningPending = false;
+        string title = Loc.Mark("MEITOU_DIAG_FAULT is enabled");
+        string text = Loc.Mark("MEITOU_DIAG_FAULT is set to 1.\n\n"
+            + "This option is meant for debugging only and will cause a huge performance decrease in play. "
+            + "Remove MEITOU_DIAG_FAULT from your environment before normal play.");
+        player.MessageBox(title, text, large: true);
+        player.UpdateMenuPause();
+    }
 
     /// <summary>
     /// Shows <see cref="StartNotice"/> once.
@@ -675,6 +701,7 @@ sealed class FrontendScreens(PlayerInterface player)
                 }
 
                 break;
+            case "ExtrasButton": player.RaiseScreenAction(e); break;
             case "OptionsButton":
                 // The settings' Resume goes back to the game in the phone layout, not to the game menu that opened them.
                 if (!title && player.MobileHud) player.FaithfulScreens.Close("menu");
@@ -699,7 +726,10 @@ sealed class FrontendScreens(PlayerInterface player)
             case "ExitGameButton":
                 player.Confirm("EXIT", player.HostsServer
                         ? "Return to the main menu or quit the game? The server saves the game and stops, and the other players are disconnected."
-                        : player.Viewer.Exists
+                        : player.CharactersStayOnLeave
+                        ? "Your characters are in combat, near enemies or held captive and will stay in the world if you leave now. "
+                            + "Return to the main menu or quit anyway?"
+                        : player.Viewer.Exists && player.Viewer.SeatId == 0
                         ? "Return to the main menu or quit the game? Unsaved progress will be lost."
                         : "Return to the main menu or quit the game?",
                     () => player.RaiseScreenAction(new("menu", "MainMenuButton", "main-menu")), "MAIN MENU",
@@ -717,6 +747,7 @@ sealed class FrontendScreens(PlayerInterface player)
     {
         if (PendingConfirmation is { SplitAmount: true } && player.StackSplitDialog.AmountAction(e)) return;
         if (PendingConfirmation is { TextInput: { } input } && input.Action(e)) return;
+        if (PendingConfirmation is { Links: { } links } && links.Action(player, e)) return;
         if (e.Widget is not ("ButtonA" or "ButtonB" or "ButtonC")) return;
 
         var confirm = PendingConfirmation;
@@ -998,8 +1029,9 @@ sealed class FrontendScreens(PlayerInterface player)
             return;
         }
 
-        Enable(b, "ExitButton", "CreditsButton", Multiplayer.MultiplayerLayouts.TitleButton);
-        if (player.MeitouMainMenu)
+        Enable(b, "ExitButton", "ExtrasButton", "CreditsButton", Multiplayer.MultiplayerLayouts.TitleButton);
+        bool mergedImport = player.MeitouMainMenu && player.NativeMeitouHud;
+        if (mergedImport)
         {
             // Import game is merged into the reworked Meitou Load Game dialog.
             b.Hidden.Add("ImportGameButton");
@@ -1012,7 +1044,8 @@ sealed class FrontendScreens(PlayerInterface player)
 
         if (player.MeitouMainMenu)
         {
-            foreach (var (widget, at) in player.TitleMenu.MenuLayout(card: ContinueSlot is not null)) b.Positions[widget] = at;
+            foreach (var (widget, at) in player.TitleMenu.MenuLayout(card: ContinueSlot is not null, includeImport: !mergedImport))
+                b.Positions[widget] = at;
         }
 
         // Continue is shown only while the last save written still exists (docs/game/ui-screens.md section 3), not greyed out.
@@ -1393,6 +1426,7 @@ sealed class FrontendScreens(PlayerInterface player)
 
         if (PendingConfirmation is { SplitAmount: true }) player.StackSplitDialog.AddAmountRow(controls);
         if (PendingConfirmation is { TextInput: { } input }) input.AddRow(player, controls);
+        if (PendingConfirmation is { Links: { } links }) links.AddRows(player, controls);
 
         string[] buttons = [.. new[] { "ButtonA", "ButtonB", "ButtonC" }.Where(n => controls.Any(c => c.Name == n))];
 
@@ -1433,9 +1467,9 @@ sealed class FrontendScreens(PlayerInterface player)
             player.ScrollBars.ForgetView("message");
         }
 
-        if (PendingConfirmation is null or { SplitAmount: true } or { TextInput: not null } || !player.CanMeasureUiText)
+        if (PendingConfirmation is null or { SplitAmount: true } or { TextInput: not null } or { Links: not null } || !player.CanMeasureUiText)
         {
-            player.ScrollBars.ForgetView("message");
+            if (PendingConfirmation?.Links is null) player.ScrollBars.ForgetView("message");
             return;
         }
 

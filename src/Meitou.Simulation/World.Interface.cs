@@ -64,6 +64,11 @@ public sealed partial class World
     Production.StorageHolders? _storageHolders;
 
     /// <summary>
+    /// True while handling interface, operator or held commands between ticks. Systems that also run per-tick work in Inputs must skip it here.
+    /// </summary>
+    public bool ApplyingPausedInputs { get; private set; }
+
+    /// <summary>
     /// The batch of faction views being made for a send, which the views' makers share their common part in
     /// (<see cref="Publishing.FactionViewBatch"/>).
     /// </summary>
@@ -220,32 +225,52 @@ public sealed partial class World
     static bool IsInterfaceCommand(SimCommand c) =>
         c is OrderCommand or StopCommand or UnstuckCommand or SelectCommand or SetTimeScale or OrdersCommand or RunSpeedCommand
             or StandUpCommand or ManoeuvreCommand or SquadCommand or SquadAiCommand
-            or SquadFormationCommand or HaulReachCommand or RenameFactionCommand or SetFactionColourCommand or SeenDiscoveriesCommand
+            or SquadFormationCommand or HaulReachCommand or RenameFactionCommand or SetFactionTagCommand or SetFactionColourCommand or ChristmasCostume
+            or SeenDiscoveriesCommand or AddMapPinCommand or RemoveMapPinCommand or UpdateMapPinCommand
             or Production.AddJob or Production.AddOrderJob or Production.RemoveJob or Production.MoveJob or Production.SetJobHaulReach
-            or Production.QueueCraft or Production.CancelCraft or Production.MoveCraft or Production.RepeatCrafts or Production.QueueResearch or Production.CancelResearch
+            or Production.QueueCraft or Production.AdjustCraftBill or Production.EditCraftBill or Production.CancelCraft or Production.MoveCraft or Production.RepeatCrafts or Production.QueueResearch or Production.CancelResearch
             or Production.MoveResearch
             or Items.CloseContainer or Locks.BuyBuilding or Construction.UpgradeSite or Construction.DowngradeSite or Construction.SetBuildingPublic
-            or Construction.SetSitePublicUse or Construction.SetSiteAccessTier or Production.SetStoragePriority or Production.SetStorageShopStock
+            or Construction.SetSitePublicUse or Construction.SetSiteAccessTier or Construction.SetTownAllyBuildAccess
+            or Production.SetStoragePriority or Production.SetStorageShopStock
             or InspectCommand or InspectBuildingCommand or ShowInventoryCommand or Items.HeldCommand or Items.QuickMoveItem or Items.ReadMapItem
             or Items.SetItemDye
             or Items.SetSlotHidden
+            or Items.SetHeadgearHair
             or Items.ArrangeInventory or Items.RotateItem or Items.ShowContainers
             or Carrying.TakeLootItem or Carrying.PutLootItem or Carrying.OfferPickUpCommand or Carrying.AcceptPickUpOfferCommand
             or Carrying.DeclinePickUpOfferCommand or Production.PutInMachine or Production.TakeFromMachine or Production.ArrangeMachine
             or Trading.BuyItem or Trading.SellItem or Trading.ReadBlueprint or Trading.ArrangeStock or Trading.CloseTrade or Dialogue.DialogueChoice
             or Dialogue.EndConversation or Dialogue.ConfirmCharacterTrade or Dialogue.CloseCharacterTrade
             or Construction.PlaceBuildings or Construction.CancelSite or Construction.ConfirmDismantle or Construction.PauseSite
+            or Construction.DismantleStashCommand
             or Construction.RenameSite or Trading.SetShopSign or Construction.MoveBuilding
             or Construction.DebugPlacePlayerBuildings or Construction.DebugRemovePlayerBuilding
             or Editing.EditCharacter or Editing.FinishCreation or Editing.InPlayEditorOpened
             or Locks.ToggleDoorsOrder or Locks.ToggleDoorLocksOrder or DebugGiveItem or DebugPlaceItem or DebugAnimalAge
-            or Ground.SetTerrainPatch or Ground.RemoveTerrainPatch or Ground.SetMapPatch or Ground.RemoveMapPatch
+            or Ground.SetTerrainPatch or Ground.RemoveTerrainPatch or Ground.SetMapPatch or Ground.RemoveMapPatch or Ground.SetMapOrigin
             or Scripting.ScriptCommand;
 
     /// <summary>
     /// The paused step's inputs: the systems that take its commands, in system order (a mod's through its fault isolation).
     /// </summary>
     void RunPausedInputs(IReadOnlyList<SimCommand> due)
+    {
+        ApplyingPausedInputs = true;
+        try
+        {
+            DispatchPausedInputs(due);
+        }
+        finally
+        {
+            ApplyingPausedInputs = false;
+        }
+    }
+
+    /// <summary>
+    /// Hands commands to the systems that accept input between ticks.
+    /// </summary>
+    void DispatchPausedInputs(IReadOnlyList<SimCommand> due)
     {
         // The population takes only the host's session commands and the debug spawns here: the rest of its inputs (towns, roamers, the wild) waits
         // for a tick.
@@ -328,7 +353,8 @@ public sealed partial class World
             int i = m.ListIndex;
             if ((uint)i >= (uint)all.Count || (uint)i >= (uint)neutral.Count) continue;
 
-            var view = m.ShownView.ViewOf(this, m, _production.Items, true, holders);
+            Production.MachineSnapshot view;
+            lock (m) view = m.ShownView.ViewOf(this, m, _production.Items, true, holders);
             replaced ??= new List<(int, Production.MachineSnapshot)>(shown.Count);
             bool updated = false;
             for (int k = 0; k < replaced.Count; k++)
@@ -361,6 +387,15 @@ public sealed partial class World
         PublishPaused();
         return true;
     }
+
+    /// <summary>
+    /// Immediately departs unattended characters that may leave right now (<see cref="Population.OfflineDepartures.DepartImmediate"/>),
+    /// republishing the snapshot when any left so other clients stop seeing them at once.
+    /// </summary>
+    internal bool DepartOffline() =>
+        Settings.Server is { } server
+        && SystemOf<Population.PopulationSystem>() is { } pop
+        && Departures.DepartImmediate(this, pop.Data, server);
 
     /// <summary>
     /// Notes that a remote seat's published interest (shown machines, pointer, highlight, or selected grids) changed, so a paused server republishes.

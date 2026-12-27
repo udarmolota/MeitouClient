@@ -95,6 +95,11 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     readonly ObjectMeshCache _meshes;
 
     /// <summary>
+    /// The <c>MapKind.Clear</c> patches last seen by <see cref="Update(Vector3, double)"/>.
+    /// </summary>
+    MapPatches _clearSeen = MapPatches.Empty(MapKind.Clear);
+
+    /// <summary>
     /// Lays out the zones around the camera on worker threads, and keeps the landmarks and the loose instances (ghosts, farm plants).
     /// </summary>
     readonly ObjectStreamer _streamer;
@@ -175,7 +180,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             _unloadedMeshes.Add(gpu);
             RemoveBatches(gpu);
         };
-        _streamer = new ObjectStreamer(objects, _meshes);
+        _streamer = new ObjectStreamer(objects, _meshes) { Removed = _loadingBuildings.Removed };
         Doors = new DoorPoses(this);
         Joints = new JointPoses(Rotors);
         Farms = new FarmPlants(_streamer);
@@ -257,6 +262,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         _stageProg?.Dispose();
         _depthProg.Dispose();
         _blendedProg.Dispose();
+        _motionMeshes?.Dispose();
         _glassScene.Dispose();
         _nativeFrame.Dispose();
         _streamer.Dispose();
@@ -635,6 +641,15 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     public void SetCleared(BuildingPlacement placement, bool on)
     {
         if (_objects.SetCleared(placement.Key, on)) _streamer.Reload([placement.Zone]);
+    }
+
+    /// <summary>
+    /// The map features of a zone changed (the level editor): the zone is laid out again.
+    /// </summary>
+    public void FeaturesChanged(ZoneCoordinate zone)
+    {
+        _objects.InvalidateFeatures(zone);
+        _streamer.Reload([zone]);
     }
 
     /// <summary>
@@ -1049,6 +1064,24 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
 
         // Under the loading screen (Covered) eight times the zones a frame, and 64 times the resolves: a save's first covered frames take up to a
         // second each, and at eight times its 11 000 instances took 3 s more.
+        var clear = TerrainEditLayer.Shared.Maps.Clear;
+        if (!ReferenceEquals(clear, _clearSeen))
+        {
+            var touched = new HashSet<ZoneCoordinate>();
+            foreach (var r in clear.ChangedSince(_clearSeen))
+            {
+                int x0 = Math.Max(0, r.Column0), x1 = Math.Min(WorldLayout.ZoneCount, r.Column1);
+                int z0 = Math.Max(0, r.Row0), z1 = Math.Min(WorldLayout.ZoneCount, r.Row1);
+                for (int z = z0; z < z1; z++)
+                    for (int x = x0; x < x1; x++) touched.Add(new ZoneCoordinate(x, z));
+            }
+            _clearSeen = clear;
+            if (touched.Count > 0)
+            {
+                _objects.InvalidateClearedZones(touched);
+                _streamer.Reload(touched);
+            }
+        }
         int scale = Covered ? 8 : 1, resolves = Covered ? 64 * 40 : 40;
         _streamer.Update(eye, streamRange, unlimited ? 64 : scale, Covered);
         ResolveTowns(eye);
@@ -1154,8 +1187,13 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         // no longer needs them).
         foreach (var mesh in _markedMeshes) _meshes.Rebalance(mesh, mesh.NearPass);
         if (NoDistant) return;
+        var maps = TerrainEditLayer.Shared.Maps;
+        bool checkClear = !maps.Clear.IsEmpty;
         foreach (var t in _towns)
+        {
+            if (checkClear && maps.ClearsBuildings(WorldLayout.ZoneOf(t.Town.Position.X, t.Town.Position.Z))) continue;
             if (Vector3.Distance(eye, t.Centre) - t.Radius < DistantReach) t.Mesh.LastUsed = now;
+        }
         _ = _distantMaterial.Parts[0].Diffuse;
     }
 
@@ -1282,8 +1320,11 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     void ResolveTowns(Vector3 eye)
     {
         if (NoDistant) return;
+        var maps = TerrainEditLayer.Shared.Maps;
+        bool checkClear = !maps.Clear.IsEmpty;
         foreach (var t in _towns)
         {
+            if (checkClear && maps.ClearsBuildings(WorldLayout.ZoneOf(t.Town.Position.X, t.Town.Position.Z))) continue;
             if (!t.Resolved && t.Mesh.Status == ObjectMesh.State.Resident)
             {
                 var g = t.Mesh.Gpu!;
@@ -1465,26 +1506,58 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// one included, and light the open site as a closed room). An instance past its own part distance (<see cref="ObjectStreamer.Instance.Limit"/>),
     /// which the frame does not draw, is not traced either.
     /// </summary>
-    internal IEnumerable<ObjectStreamer.Instance> RayInstances(Vector3 eye, float range)
+    /// <summary>
+    /// Fills <paramref name="into"/> with the traced scene's objects within <paramref name="range"/> of <paramref name="eye"/> without iterator
+    /// allocations.
+    /// </summary>
+    internal void RayInstances(Vector3 eye, float range, List<ObjectStreamer.Instance> into)
     {
+        into.Clear();
         foreach (var zone in _streamer.AllZones)
         {
             if (ObjectStreamer.ZoneDistance(zone.X0, zone.Z0, eye) > range) continue;
             foreach (var inst in zone.Real)
                 if (inst.Gpu is not null && inst.Materials is not null && WithinRay(inst, eye, range) && !LeftOutOfRays(inst.Placed) && !ClosedAround(inst)
                         && !UnderConstruction(inst) && !Arriving(inst))
-                    yield return inst;
+                    into.Add(inst);
         }
         if (_streamer.LandmarkZone is { } landmarks)
             foreach (var inst in landmarks.Real)
                 if (inst.Gpu is not null && inst.Materials is not null && WithinRay(inst, eye, range) && !LeftOutOfRays(inst.Placed) && !ClosedAround(inst)
                         && !Arriving(inst))
-                    yield return inst;
+                    into.Add(inst);
 
         // The loose instances: the farms' plants (FarmPlants) and the moved meshes (MovingMeshes, the code mods'), at this frame's transforms.
         foreach (var inst in _streamer.Loose.Real)
             if (inst.Gpu is not null && inst.Materials is not null && Vector3.Distance(inst.Centre, eye) - inst.Radius <= range
-                && !LeftOutOfRays(inst.Placed) && !Arriving(inst)) yield return inst;
+                && !LeftOutOfRays(inst.Placed) && !Arriving(inst)) into.Add(inst);
+    }
+
+    /// <summary>
+    /// Adds the bounding spheres (xyz centre, w radius) of the static objects that may be drawn within <paramref name="reach"/> of
+    /// <paramref name="at"/>, whatever the view: the zones' objects and stand-ins, the landmarks, the crops and the moved meshes.
+    /// </summary>
+    internal void StandingNear(Vector3 at, float reach, List<Vector4> spheres)
+    {
+        // No object reaches half a zone past its own.
+        foreach (var zone in _streamer.AllZones)
+        {
+            if (ObjectStreamer.ZoneDistance(zone.X0, zone.Z0, at) > reach + WorldLayout.ZoneSize / 2) continue;
+            AddStanding(zone.Real, at, reach, spheres);
+            AddStanding(zone.Stand, at, reach, spheres);
+        }
+
+        if (_streamer.LandmarkZone is { } landmarks) AddStanding(landmarks.Real, at, reach, spheres);
+        AddStanding(_streamer.Loose.Real, at, reach, spheres);
+    }
+
+    /// <summary>
+    /// Adds the spheres of the resolved <paramref name="instances"/> within <paramref name="reach"/> of <paramref name="at"/>.
+    /// </summary>
+    static void AddStanding(List<ObjectStreamer.Instance> instances, Vector3 at, float reach, List<Vector4> spheres)
+    {
+        foreach (var inst in instances)
+            if (inst.Gpu is not null && Vector3.Distance(inst.Centre, at) - inst.Radius <= reach) spheres.Add(new Vector4(inst.Centre, inst.Radius));
     }
 
     /// <summary>
@@ -1672,8 +1745,8 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// <summary>
     /// The nearest distance along the ray at which it enters a loaded building seen from outside (not in <see cref="InteriorView"/>), within
     /// <paramref name="maxDistance"/>: characters and items beyond it are hidden from the pointer. One does not hide what is drawn in the open on it
-    /// at <paramref name="maxDistance"/> (<see cref="InteriorVolume.InTheOpen"/>): a character on its roof when <paramref name="drawn"/> (the caller
-    /// picks only drawn ones, #1750), else an object of its own drawn while it is closed (<see cref="DrawnFurnitureAt"/>: a bed on its roof, #1376).
+    /// at <paramref name="maxDistance"/> (<see cref="InteriorVolume.InTheOpen(Vector3, Vector3, float, bool)"/>): a character on its roof (#1750)
+    /// or under a warehouse canopy (#3174) when <paramref name="drawn"/>, else an object drawn while closed (<see cref="DrawnFurnitureAt"/>, #1376).
     /// Null when none is in the way.
     /// </summary>
     public float? ClosedBuildingHit(Vector3 origin, Vector3 direction, float maxDistance, bool drawn) =>
@@ -1697,7 +1770,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
                 if (InteriorView.ContainsKey(room.PlacementId) || RoomCutAway(room)) continue;
                 if (ownInside && room.Contains(at)) continue;
                 if (room.MaskHit(origin, direction, best ?? maxDistance) is not { } t) continue;
-                if (room.InTheOpen(origin, direction, maxDistance) && (drawn || DrawnFurnitureAt(room, at))) continue;
+                if (room.InTheOpen(origin, direction, maxDistance, character: drawn) && (drawn || DrawnFurnitureAt(room, at))) continue;
 
                 best = t;
             }
@@ -1847,11 +1920,23 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     InteriorVolume? IObjectSpace.ContainerFor(string parent, Vector3 near) => ContainerFor(parent, near);
 
     /// <summary>
-    /// Whether a building's mask meshes cut: it has some, they do not hold its own ground while <see cref="KeepHeldGround"/>, and the building is
-    /// drawn (one still streaming in would open a hole in the ground with no floor over it, <see cref="Arriving"/>).
+    /// Whether a building's mask meshes cut now: the building is one whose mask cuts (<see cref="CutsItsGround"/>), and it is drawn (one still
+    /// streaming in would open a hole in the ground with no floor over it, <see cref="Arriving"/>).
     /// </summary>
-    bool MaskUsed(InteriorVolume v) => v.MaskMeshes.Count > 0 && !(KeepHeldGround && v.MaskHoldsGround) && !BuildingArriving(v.PlacementId)
-        && !BuildingFadingIn(v.PlacementId);
+    bool MaskUsed(InteriorVolume v) => CutsItsGround(v) && !BuildingArriving(v.PlacementId) && !BuildingFadingIn(v.PlacementId);
+
+    /// <summary>
+    /// Whether the terrain and the map features are cut out of a building's rooms once it is drawn: it has mask meshes, and they do not hold its
+    /// own ground while <see cref="KeepHeldGround"/>.
+    /// </summary>
+    internal bool CutsItsGround(InteriorVolume v) => v.MaskMeshes.Count > 0 && !(KeepHeldGround && v.MaskHoldsGround);
+
+    /// <summary>
+    /// The room round a lamp at <paramref name="p"/> (<paramref name="known"/>, the room it belongs to, else the one it stands in) whose mask cuts
+    /// rocks, plants and ground out of the picture: they must not shadow the lamp there (docs/render-lights.md "Lamp tiles"). Null for none.
+    /// </summary>
+    internal InteriorVolume? CutRoomAt(Vector3 p, InteriorVolume? known) =>
+        (known ?? InteriorAt(p)) is { } room && CutsItsGround(room) ? room : null;
 
     /// <summary>
     /// Whether building <paramref name="placementId"/> is still fading in (<see cref="AppearWeight"/>): its mask does not cut the ground yet, which
@@ -1876,7 +1961,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             {
                 bool used = MaskUsed(v);
                 bool held = !used && heldGround is not null && !v.IsGateway
-                    && ((KeepHeldGround && v.MaskHoldsGround) || (v.MaskMeshes.Count == 0 && v.InteriorTerrain));
+                    && ((KeepHeldGround && v.MaskHoldsGround) || v.UnmaskedTerrain);
                 if ((!used && !held) || v.Footprint.Length == 0) continue;
                 float nearest = float.MaxValue;
                 foreach (var p in v.Footprint) nearest = MathF.Min(nearest, Vector2.DistanceSquared(p, q));
@@ -1931,13 +2016,16 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         && InteriorView.TryGetValue(p.PlacementId, out int shown) && (p.Floor <= shown || p.DoorIndex >= 0);
 
     /// <summary>
-    /// Whether the instance's building keeps its rooms in its shell (<see cref="InteriorVolume.ShellHoldsRooms"/>): its faces turned up are the
-    /// rooms' floors, not the street's ledges. False when its own volume is not found round the instance.
+    /// Whether the instance's building keeps this floor's rooms in its shell (<see cref="InteriorVolume.ShellHoldsFloor"/>): its faces turned up are
+    /// the room's floors (such as the Ash Dome or the Ancient Lab's upper floors 1 and 2, whose floor slabs sit in <c>parts</c> rather than
+    /// <c>interior</c>), not the street's ledges. False on unwalkable roofs and when its own volume is not found round the instance.
     /// </summary>
-    bool ShellHoldsRooms(ObjectStreamer.Instance inst)
+    bool ShellHoldsRooms(ObjectStreamer.Instance inst, GpuObjectMesh gpu)
     {
         var p = inst.Placed;
-        return InteriorAt(inst.Transform.Translation, 2, p.PlacementId) is { ShellHoldsRooms: true } own && own.PlacementId == p.PlacementId;
+        if (p.Source.GetBool("is unwalkable roof")) return false;
+        return InteriorAt(inst.Transform.Translation, 2, p.PlacementId) is { } own && own.PlacementId == p.PlacementId
+            && own.ShellHoldsFloor(p.Floor, in inst.Transform, gpu.Min, gpu.Max);
     }
 
     /// <summary>
@@ -2511,9 +2599,12 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// </summary>
     void DrawTowns(Vector3 eye, Vector4[] frustum, long now)
     {
+        var maps = TerrainEditLayer.Shared.Maps;
+        bool checkClear = !maps.Clear.IsEmpty;
         foreach (var t in _towns)
         {
             if (t.Mesh.Gpu is not { } gpu) continue;
+            if (checkClear && maps.ClearsBuildings(WorldLayout.ZoneOf(t.Town.Position.X, t.Town.Position.Z))) continue;
             float value = Vector3.Distance(t.Centre, eye) - t.Radius;
             if (value >= DistantReach || !FrustumTests.SphereVisible(frustum, t.Centre, t.Radius) || MirrorCull?.Invoke(t.Centre, t.Radius) == false
                 || FogCull?.Hidden(t.Centre, t.Radius, FogVolumes.CullKind.Objects) == true) continue;
@@ -2660,7 +2751,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         m.M34 = (IndoorFurniture(inst) ? 1 : 0)
             + (!_depthPass && EmissiveDark is { } dark && dark(inst.Placed.ParentPlacementId ?? inst.Placed.PlacementId) ? 2 : 0)
             + (_depthPass || !ViewedShell(inst.Placed) ? 0
-                : ShellHoldsRooms(inst) ? 0.75f
+                : ShellHoldsRooms(inst, gpu) ? 0.75f
                 : 0.5f);
 
         // Another spare component, M44: 1, or for a construction site BuildingLodShaders.ScaffoldBase + its look's f, or a negative packed tint
@@ -4065,11 +4156,27 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     }
 
     /// <summary>
+    /// Compiles the mesh motion pipeline for <paramref name="formats"/> ahead of the first moving instance.
+    /// </summary>
+    internal void WarmMotion(AttachmentFormats formats)
+    {
+        if (_motionMeshes is not null) return;
+
+        _motionMeshes = new MotionMeshes(Gpu, _nativeFrame, GpuVertex.ObjectSize);
+        _motionMeshes.Warm(formats);
+    }
+
+    /// <summary>
     /// Draws the noted instances into the motion target (the post chain's object-motion pass).
     /// </summary>
     internal void DrawMotion(Post.MotionTargets targets, MotionCamera camera)
     {
-        if (!Motion || _motionDraws.Count == 0) return;
+        if (!Motion) return;
+        if (_motionDraws.Count == 0)
+        {
+            WarmMotion(Gpu.CurrentTargets().Formats);
+            return;
+        }
 
         var m = _motionMeshes ??= new MotionMeshes(Gpu, _nativeFrame, GpuVertex.ObjectSize);
         m.Begin(targets, camera);

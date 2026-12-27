@@ -74,8 +74,8 @@ money-item branches are scoped in the expressions/field tables and undecoded que
 
 (**Observed**, `FUN_14070d290`; its five callers are the one-unit move `FUN_140713d20`, the trade window `FUN_140715560` and `FUN_140712250`, `FUN_140712490`, `FUN_1407139a0`.)
 An item may move between two inventories of different owners only within an X/Z distance of the owners' positions; a failure is result 1, "Out of trading range.",
-with the sound `gui_notrade` (`FUN_14070f7e0`). The limit is 1000 unless a flag is set: the caller's flag (the one-unit move sets it when the target is a building's
-inventory, `uses_building_category`), or an owner of type 1 whose +0x2f8 is 2, or of type 0x5b whose +0xc0 object has +0x2f8 = 2, or the source owner's +0x78 object passing
+with the sound `gui_notrade` (`FUN_14070f7e0`). The limit is 1000 unless a flag is set: the caller's flag (`FUN_140713d20` and `FUN_140715560` pass the stealing test
+`FUN_140711740`, **Verified**; [carry-loot](carry-loot.md#stolen-ownership)), or an owner of type 1 whose +0x2f8 is 2, or of type 0x5b whose +0xc0 object has +0x2f8 = 2, or the source owner's +0x78 object passing
 its slot +0x260 (the source's current town, Town slot 0x260 `FUN_140926fc0`, **Verified**: false when the town's faction is the player's or an ally,
 relation 50 or more (`FUN_1406b2630`); else, for a public town (slot 0x298, Town `+0x380`) not hostile (relation above -30, `FUN_1406b26d0`), true only
 for a prison (Town `+0xd8` 7); any other town true). Flagged: the owners must not be enemies (faction test) and must be on the same floor, and the limit is 60, or the source owner's bounds radius + 40
@@ -83,11 +83,24 @@ when the source is a building (class 0). The limits are stored squared (1e6, 360
 of the player's the limit is 1000 unless the character is imprisoned or the source stands in such a town. Meitou (`ProductionSystem.Near`, #1361): 1000
 X/Z then; flagged, 40 from the footprint or 60 from the position, an engine reading of the same place, floor and 60 / bounds radius + 40. Between two player
 characters' windows, by right click (`QuickMoves`) or drag (`HeldItems.Reached`), `ItemMoveReach.CharactersNear`: 1000 X/Z, 60 when either is imprisoned or the
-source stands in such a town (#1378). Same owner: always allowed. A carried, unconscious squad member trades through its own window (**Observed** in the original 1.0.68, plain game, 2026-11-13: Zepp carries the unconscious Beep into a
+source stands in such a town (#1378). Between an open loot and a character other than the one who opened it, by right click (`CarrySystem.LootNear`) or drag
+(`CarrySystem.DragNear`): the same, and 60 when the move is stealing, as for another faction's body (#3626). Same owner: always allowed. A carried, unconscious squad member trades through its own window (**Observed** in the original 1.0.68, plain game, 2026-11-13: Zepp carries the unconscious Beep into a
 bar and trades with the barman; Beep's portrait clicked during the trade shows Beep's window beside the trader's, an item dragged from it to the trader sells for 27 and
 dragged back buys for 27). Meitou: an open trade passes to a knocked-out player character within 1000 whose window is used and stays with them, so stock dragged
 or right-clicked into that window is bought and their goods sell (`TradeSystem.Trades`, `Parties`; `HeldItems.KeepHeld` keeps a stock lift for them); opening a trade
 needs a conscious one, and a dead one does not trade.
+
+Which windows trade (**Observed**, `FUN_14070ff10`, asked by the drop `FUN_140715560` and the right click `FUN_140714a20`): a move is a sale or a purchase when one
+of its two windows was opened by the trade (`FUN_1407918a0` flags the customer's and the trader's, `FUN_14070f2a0`) and not both are the player's. So the window of a
+building of the player's (a storage, a bench, a mine) that is open beside a trade sells straight to the trader and buys straight from it, with no character in
+between; the drop treats every section of the building's window alike but the output ("out"), which takes nothing, so stock dropped on a bench's input is bought into
+it. The reach is the one above between the building and the trader: 1000, or the flagged one when the building stands in a town that restricts, wherever the player's
+characters are (the lift `FUN_1407139a0` asks `FUN_14070d290` with the building as both owners, so it never refuses). The money is the building's faction's
+(`UseableStuff` slots 0x1b0 / 0x1b8: `FUN_14054e560`, `FUN_14054e5d0`). A building has no character behind its window (`FUN_14070cfe0`), so a stolen item out of it
+is neither asked about (`FUN_140715290`) nor caught (`FUN_140793770`, `FUN_140793490`); only the smuggling check is left. Meitou: `ProductionSystem.TradesAt` for the
+drag (`HeldItems.Reached`, `HeldItems.PlaceInSlot`) and the right click (`SellItem.Site`, `TradeSystem.SellFromMachine`), for a machine of the customer's own faction
+(#3601); an item lifted out of a machine its character does not reach (`HeldItem.ForTrade`) can only be sold, put back or dropped at the machine. A right click on
+the stock still buys into the customer's window only.
 
 Opening a trade from dialogue (**Observed**, read): the Trade effect (`FUN_1409524f0`, the speaker's squad must have stock) only queues a pending open (kind 1, both
 characters) on the player interface (`FUN_140791830`; kind 3 is loot/inspect, `FUN_140354dc0`); its per-frame update (`FUN_1406ea070`) opens both inventory windows
@@ -130,9 +143,20 @@ character: within `HeldItems.GiveRange` 1000 of its window's owner, `StealRange`
   Caravan Boss's among them), and one is drawn when a roll in [0, 100) is below the sum. `weapons` do the same with val2; `crossbows` do not (a val1 of 0 never draws). **Observed**: the owner's
   saves with ~100 mods (1.0.65, 1.0.68) hold Caravans with an `inventory refresh time`, which the saver writes only for `is trader` (`FUN_140372ef0`), so a mod sets it. Meitou (#657, #3150): `PackLoad` fills every new pack animal's bag; a homeless squad whose members wear backpacks trades directly from those worn backpacks (`Shop.UsesBags`, `ShopView`, dropped when the trade ends for a non-trader squad so the goods stay in the bags to be looted if killed), while a homeless squad with no worn bags falls back to a virtual squad stock. A
   housed squad without a shop trades from its home's stock containers through a building shop's window for that trade (none without containers).
-- Meitou (the right-click Trade verb, engine; it starts a conversation on arrival if the selected opening line has no path to a Trade effect; direct trade opens if there are no Trade lines, no eligible opening line, or the opening line leads to a Trade effect. This preserves refusals such as the base `trader1`'s "I ain't trading with no thief!" needs DC 23 STOLE_FROM_ME on the talker, **Verified** in the base data, `DialogueSystem.OpensTrade`, #1506; the tag sits on the squad's one entry for the whole player faction, so once any player character is caught stealing the shop refuses all of them, as the original does, [squad memory](dialogue.md#squad-memory), #1963): a member of a shop squad, or of a homeless squad whose template has `vendors` (a Caravan), whose record sets `is trader` or whose
+- Meitou (the right-click Trade verb, engine; it starts a conversation on arrival if the selected opening line has no path to a Trade effect; direct trade opens if there are no Trade lines or the opening line leads to a Trade effect, conditions of the lines below it not checked. This preserves refusals such as the base `trader1`'s "I ain't trading with no thief!" needs DC 23 STOLE_FROM_ME on the talker, **Verified** in the base data, `DialogueSystem.OpensTrade`, #1506; the tag sits on the squad's one entry for the whole player faction, so once any player character is caught stealing the shop refuses all of them, as the original does, [squad memory](dialogue.md#squad-memory), #1963): a member of a shop squad, or of a homeless squad whose template has `vendors` (a Caravan), whose record sets `is trader` or whose
   dialogue reaches a Trade line (`DialogueSet.Trades`, conditions not checked); and every member of an independent squad of the player's
   faction that a code mod gave a shop ([shopkeepers of the player's faction](../simulation.md#shopkeepers-of-the-players-faction-meitou-only), Meitou only). A trader held in a cage or on a pole offers no Trade (engine choice, #641), nor does a vendor the server's [vendor respawn](../simulation.md#vendor-respawn-meitou-only) replaced; an open trade stays open when its trader is caged, as the original's ([closing a trade](#trading-range)).
+- A character with nothing to say to the lead does not trade, whatever Trade lines it has behind failing conditions (**Verified**, decompile):
+  `FUN_14067aa50`, which gates the quick right click's talk (`FUN_1407fb410`) and the menu's Talk entry, ends in the line pick (`FUN_14067a0c0`) for
+  the nearest selected character and answers false when no line passes, and the trade window's open (`FUN_140791830`) has two callers, the loot
+  order's start and the line effect's `FUN_1409524f0`. So a bar guard to whom a mod gives a Trade line for player towns sells nothing elsewhere
+  (#3277). Meitou: such a trader gets no order and no Trade verb, and a Trade order that still reaches one opens nothing
+  (`DialogueSystem.OpensTrade`). Two kinds trade with no line to say (engine choice, nothing in the original opens their trade): a trader with no
+  Trade line at all (`is trader` only, `CharacterSnapshot.TradesWithoutTalk`), and a shopkeeper of the player's faction whose Trade lines all fail
+  (a code mod's shop, Meitou only).
+- The Trade verb is offered to a trader with Trade lines when any line passes, and its direct trade checks the conditions of the opening line only,
+  not those of the lines below, which that line's effects and the replies chosen can change (engine choice, `DialogueSystem.LeadsToTrade`). So a
+  Trade line that fails under an opening line that passes still opens the trade from the menu; the quick right click always goes through the talk.
 - A shop squad can have several traders: Flotsam Village's armoury (50348-rebirth.mod, 3 Flotsam Ninja + 3 Flotsam Refugee) has three same-named Flotsam Refugee traders, since the
   refugee's dialogue package reaches Trade under `IS_A_TRADER` and `IN_MY_BUILDING` only (**Verified**: a save of the original holds the same 6 members, and the dialogue data; #180).
 - The context menu's pick-up verb tests "not a trader" with `FUN_1405cff70` itself (`FUN_140796f80`, **Verified**), so any member of a trader squad counts, guards included. Meitou: `World.VerbFactsOf` reads the squad template's `is trader`.
@@ -193,7 +217,7 @@ Goal 118/119 shoppers: the sale is `FUN_14074a630`, called by [`FUN_1409a14b0`](
 - **Homes are filled once** (**Observed**, decompile of 1.0.68): only a trader's platoon restocks on its `inventory refresh time`; a resident without `is trader` gets its
   home filled by the squad factory when the platoon is made, and again only when it is remade (the [remake mark](factions-squads-towns.md#off-screen-world)), each fill clearing the containers it uses.
   An emptied home stays empty through days and loads (but under a server's [loot respawn](../simulation.md#loot-respawn-meitou-only)). Meitou (`TradeSystem.FillHome`, `Squad.HomeFilled`): one fill with the specials when the squad is made or remade, the used containers cleared
-  but their unique items; a squad a save gives back, or one coming back into the world after its fill, is not filled again. `StockEmptyHome` (a template that made no squad) fills only containers
+  but their unique items; a squad a save gives back, or one coming back into the world after its fill, is not filled again. `StockEmptyHome` (a template that made no squad) runs once, when the town is made ([`started`](factions-squads-towns.md#off-screen-world)), and fills only containers
   holding nothing but unique items ([artifacts](#artifacts)), engine choice. The stock rolls as a building shop's and is placed as below (`PlaceFill`, `HomeStock`); the purse is untouched.
 - **Observed** in the original (KH 1.0.65, a new "The Slaves" start, `kh containers` after 50 s of play): in Rebirth only the four garrison towers' containers (`rebirth garrison`, `vendors`) hold items, 6 to 12 each; the workmaster / cage guard houses (designation 0 and 10, no lists) and the slave processing HQ (8, the Holy Nation has no `item spawns HQ`) stay empty, as in Meitou (#768).
 - Meitou, traders (`TradeSystem.RefillBuilding`, `PlaceFill`): each fill of a building shop unlocks its stock containers, clears only the usable ones but their unique items and spreads the same way over them; the others keep what they hold, unlocked (with Fixes "Shop restock clears all containers", `World.ShopRestockClearFix`, on by default, [optional-fixes](../optional-fixes.md#sold-items-survive-a-shop-restock-2262), non-unique items are cleared from every stock container in the shop). With none usable nothing is made, the purse and the specials untouched, and the restock time moves on (`FUN_1404ff5e0` sets it after the filler returns).
@@ -278,11 +302,11 @@ Goal 118/119 shoppers: the sale is `FUN_14074a630`, called by [`FUN_1409a14b0`](
 **Verified** by decompile (`FUN_1400b90a0`, `FUN_140931a90` and the functions named below); the base data by probe.
 
 **The towns' lists** (`FUN_1400b90a0`, run once the towns exist in a new game and in an [import](../formats/save.md#importing-a-game-savemanagerimportgame-fun_140378a30)).
-From the first ARTIFACTS record (base game: one, `44877-rebirth.mod`):
+From the first ARTIFACTS record in the original's list order ([boost containers](../formats/boost-unordered.md); base game: one, `44877-rebirth.mod`):
 - `items` (ITEM): v0 units each, level 0. These are the item artifacts; the rest are gear.
 - `armours` (ARMOUR): v0 units at level 80; `armours hq`: at level 95.
 - `crossbows`, `robotics`: v0 units at level 95 and v1 units at level 80, each when above 0.
-- `weapons` (MATERIAL_SPECS_WEAPON, a model): the WEAPON_MANUFACTURER other than `PLAYER_WEAPONS` whose `weapon models` lists it (the last one in data order); one artifact per
+- `weapons` (MATERIAL_SPECS_WEAPON, a model): the WEAPON_MANUFACTURER other than `PLAYER_WEAPONS` whose `weapon models` lists it (the last one in the same list order, not in load order: a mod's own makers may list the models too, #3834); one artifact per
   WEAPON of its `weapon types`, each with the entry's v0 units, the model as material, the manufacturer as maker and the manufacturer's v0 for the model as level.
 - In `items`, `armours`, `armours hq` and `weapons` the units are read by the entry's position among the entries whose record exists.
 
@@ -449,7 +473,7 @@ A bounty whose faction books none (below) is kept under a null key (**Verified**
 so does the largest bounty (`getTotalBounty` `FUN_140853740`, a max over every entry, read only by the bounty panel's builders). The perceived bounty (`FUN_140853fd0`, with or
 without a looker) returns 0 for a null key, and the panel's faction rows (`FUN_1405d2da0`) and the save writer `FUN_1406262b0` skip it. So such a character shows `Bounty:`
 with the amount and no faction row, and has the entry until it expires or the game is saved and loaded. Meitou: `BountyLedger.NoFaction` (`BookedFor` reads it,
-`PerceivedAmount` does not), the key rule `CrimeSystem.KeyOf`.
+`CrimeSystem.PerceivedBountyWith` does not), the key rule `CrimeSystem.KeyOf`.
 
 ### 11.2 How a bounty is gained
 
@@ -460,7 +484,7 @@ with the amount and no faction row, and has the entry until it expires or the ga
   stores it there; e.g. Bounty Hunters and Medics Guild -> United Cities) when it has one, else the given faction itself when its `+0x40` flag is set (else the null key of
   [11.1](#111-ledger); no faction has booked it). `FUN_140851fb0(faction)` is the same choice without the cage rule ("booking
   faction" below). **Verified** (decompile of `FUN_140853ec0`, `FUN_140852010`, `FUN_140851fb0`, `FUN_140853e20`): every ledger read, claim and erase by a faction goes through the
-  same key. Meitou: `CrimeSystem.Book` (`BountyBook.Book`; cage owner while imprisoned, `CrimeFactions.BookingOf`), every lookup through `BountyLedger.BookedFor` / `BookedAmount`, the release's erase of the releaser's and the jail's entries too (`FUN_1408539f0`).
+  same key. Meitou: `CrimeSystem.Book` (`BountyBook.Book`; cage owner while imprisoned, `CrimeFactions.BookingOf`), every rule's lookup through `CrimeSystem.BountyWith` / `PerceivedBountyWith` (the same key), the payments through `BountyLedger.BookedFor`, the release's erase of the releaser's and the jail's entries too (`FUN_1408539f0`).
   The given faction is the **booking police witness's** (or the police in the hit rule of 11.6), not the victim's (**Observed**: both callers pass their own faction); the crime bit is set, the timestamp is reset to now, and the "wanted" UI is refreshed. The very first crime
   code (1, Enslaving) sets the flag but adds nothing (**Observed**; the code returns before the add). The same function also sets the status float `Character+0x1a0 -> +0x110` to 250.0: the **"recently wanted" marker** that makes a bounty
   visible at once (11.8); setting or witnessing a pending crime (`FUN_140852e10`, `FUN_140851f40`) sets it too. Its decrement was not traced.
@@ -533,7 +557,7 @@ one expired entry per tick and is skipped while `Character+0x2f8 == 2` (imprison
 
 Two paths pay the player a captive's bounty (**Observed**). Both read the captive's entry for a booking faction, pay only when it is
 nonzero and unclaimed, halve it (truncated) when the captive is **dead** (`+0x5bc`, [carry-loot](carry-loot.md)), add it to the player's
-money, mark the entry claimed (it never pays twice) and show "Received c.{1} reward.".
+money, mark the entry claimed (it never pays twice) and show "Received c.{1} reward.". Later crimes add to the amount and leave the mark.
 
 - **Caging** (`FUN_140330d50`, called by `Task_PutInSomething` after a successful put-in): the *cage* is the first argument (its
   building function, vtable slot 94 = `Building+0x158`, must be 8 `BF_CAGE`; the editor's `BuildingFunction`), the carrier the second,
@@ -552,6 +576,12 @@ money, mark the entry claimed (it never pays twice) and show "Received c.{1} rew
   Base data uses it in `EV_PLAYER_TALK_TO_ME` dialogues gated by `DC_CARRYING_BOUNTY_ALIVE` / `_DEAD` (e.g. "shek bounty desk"),
   together with `DA_ARREST_TARGETS_CARRIED_PERSON` (30) and +relations (**Verified** by probe of the merged data). The two effects come in either
   order (shek desk: alive 10, 30, 4; dead 30, 10, 4; **Verified** same probe), so the body is still carried when 10 runs. Meitou: [simulation](../simulation.md#arrest-and-jail).
+
+Besides the save, nothing but these two payments reads the mark: they are the only callers of its test `FUN_140854270` and its setter
+`FUN_140854170`. The spotting (`FUN_140856f00`, [11.8](#118-bounty-spotting-and-bounty-hunters)), the Assault booking (`FUN_140334070`) and dialogue
+conditions 4 and 5 (`FUN_140676950`) take the plain amount (`FUN_140854080`), so somebody turned in once who gets away is still recognised and
+arrested, attacking them is still no crime, and the turn-in line is still offered, without a reward (**Verified**, disassembly). Meitou:
+`CrimeSystem.BountyOf`, `CrimeSystem.IsWantedBy`.
 
 ### 11.5 Bail and sentence
 
@@ -576,6 +606,12 @@ money, mark the entry claimed (it never pays twice) and show "Received c.{1} rew
   (non-`+0x40` player faction), the prisoner says `EV_UNLOCK_MY_CAGE_OR_SHACKLES`. In those two cases the prisoner gets 133
   `GET_OUT_OF_CAGE_LEGIT` (queue cleared; **Verified**, disassembly of the call), which finds the hold cleared by the release that follows and does nothing ([locks](locks.md#cages-and-beds); so the release writes
   no escaped flag, **Verified**). Meitou `LockSystem.FreeBy` does the mark and both events for the Set Free walk and the goal-211 rounds alike (the mark is set for every prisoner, a kidnapped one included, **Verified** `FUN_1403570a0`: byte `+0xea` set with no test; the status update clears it outside towns). Always: the restraint is freed; "{1} has been released from prison." for a player-faction prisoner of status type 0 (not a slave, `FUN_1405c8aa0`; **Verified**). Only this task posts it: bail, trade, recruiting and liberators do not (Meitou `FixtureRegistry.Release` with `jailer`).
+  **Verified** (1.0.68, `FUN_1403570a0`, `FUN_140859680`, `FUN_140852350`): release grants no access pass. The trespass rules in 11.2
+  still apply to a freed character inside a locked home. **Observed** on a Meitou server in Heng after midnight: the same officer gave event 46
+  and then event 17 to the released player 29 ticks later.
+  Meitou **Release outside locked jails** (`FixJailExit`, on by default): on release by the jail's booking faction or bail,
+  a non-slave player character steps outside the first door of an NPC jail if the residents consider it locked or all doors block paths.
+  The ordinary cage exit applies if the door has no geometry or no landing is found. Locks and access rules are unchanged.
 - **Bail** (dialogue action 43 `CHOOSE_PRISONER_BAIL` opens `CharacterTrading_PrisonerBailout` `FUN_1406ab890`, "Pay Bounty", **Observed**): the list
   is the living occupants of `BF_CAGE` furniture in the speaker's home town's buildings that are player-faction, or not hostile to
   the speaker under further tests (`FUN_1405995d0`, `FUN_140599590`, `FUN_14059a920 < 36`; Meitou `ArrestSystem.BailOffers` matches the cage building's town site, no radius: Rebirth's police station is ~1300 from the town centre, #1966). Price `2 * bounty` with a zero faction,
@@ -891,6 +927,7 @@ Roll convention: a `rand()` draw in [0, 1) against the chance p; the thief gets 
   effective leader; **Verified** decompile), so the leader witnessing it takes the thief as its threat and its squad mates say event 8; no roll, thievery XP 20 (generic entry with amount 20) once the item is in the bag. Meitou: the steal roll (`CrimeSystem.Steal`) and `StolePickUp`; a building of no owner faction books nothing
   (the original sets the crime with a null faction, which no witness cares about). Meitou fix "Pick-up thefts from the owner" (on by default,
   `World.PickUpTheftFix`): the Theft is against the item's owner faction with its owner character (the stolen mark's) as the victim; off, as above.
+  **Meitou** (`PickUps`, either setting): picking up goods already marked stolen from that faction still incurs the theft but grants no further XP.
 - **Smuggling check** (`FUN_140794e80(trader, out, item)`, **Observed**; Meitou builds the refusal and event 8, `TradeSystem.Smuggling`, and the held item's prompt in `TradeWindows.AddFencePrompt`, not the smuggler's answer): for a trader of a non-player faction with a town, the item is illegal when the culture of the **town's faction**
   (`Faction+0x90`, not the town's own culture) lists it (Meitou: `TradeSystem.IsIllegal`, so never at a code mod's faction shop). A trader that does not buy illegal goods (`+0xed` clear) refuses an illegal item: result 0, shown as "Attempted smuggling!" (code 0xf), with event 8 when the squad
   does not buy stolen goods or the owner belongs to that squad (`FUN_140792830`). Neither sale path sets a pending crime on this refusal

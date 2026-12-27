@@ -27,7 +27,7 @@ static class WorldCommandLine
           --yaw <deg> --pitch <deg> --distance <units>   camera around the point (defaults 30, 35, radius)
           --screenshot <out.png> --size <W>x<H>          render offscreen to a PNG and exit
           --monitor <n>                                  open the window on monitor n (1-based)
-          --headless                                     no window, swapchain or presentation: the interactive loop draws into an offscreen picture of --size (default 1920x1080), 30 fps unless --fps-limit; no sound; for the control channel (--control-dir) and its screenshot command; env MEITOU_HEADLESS=1
+          --headless                                     no window, swapchain or presentation: the interactive loop draws into an offscreen picture of --size (default 1920x1080), 30 fps unless --fps-limit; no sound; for the control channel (--control-port) and its screenshot command; env MEITOU_HEADLESS=1
           --no-gpu                                       no graphics device at all: the game, its mods, saves, interface controls and the control channel on the CPU alone (no window, picture or sound; --screenshot and the control channel's screenshot are refused); env MEITOU_NO_GPU=1
           --windowed                                     a bordered window: the --size asked, else maximized (default: borderless full screen; Alt+Enter toggles)
           --background                                   start behind the other windows without taking the focus (full screen waits until the window first gets the focus)
@@ -63,10 +63,13 @@ static class WorldCommandLine
           --no-audio               no sound (the biome ambience and weather beds from the game's Wwise banks)   --audio-gain <dB> raise or lower the whole mix (0 = the game's levels)
           --action-log <who>       everyone (default): each character's task changes, and why, to log_actions.txt; squad: the player's characters only, with each decision's trace; off (F10)
           --no-particles           no weather particles  --particle-prewarm <s> seconds simulated before the first picture (default: the longest particle life; 0 starts empty)   --particle-density <x> the effects' emission rate x (0.1-1, the Tab slider)   --anisotropy <n> the most anisotropic filtering any texture gets (1-16, the Tab slider; 16 default)
-          --low-end                potato-PC settings: short draw distances, no shadows, reflections, AO, ground relief, light shafts or anti-aliasing, 0.83 render scale, sparse grass and particles (options after it override)
+          --low-end                potato-PC settings: short draw distances, no shadows, reflections, AO, ground relief, light shafts or anti-aliasing, 0.75 render scale, sparse grass and particles (options after it override)
           --benchmark-baseline     the benchmarks' settings: a 1920x1080 window, the Medium tier with no GI, ground parallax or tessellation, no upscaler, SMAA (the viewer: options after it override; the game: fixed)
           --no-vsync               start with vsync off (uncapped; Tab slider)
           --grass-density <x>      grass blades x this (0.1-2, default 1; Tab slider)
+          --grass-range <x>        grass draw distance x this (0.25-80, default 8)
+          --foliage-range <x>      plant and rock draw distance x this (0.25-40, default 4)
+          --foliage-lod <x>        distance of the generated foliage levels x this (0.1-4, default 1)
           --camera-code <hex>      start at a camera code (Ctrl+C in the viewer copies one), the world loaded round it
           --faithful <all|ao,dither,haze,aa,shadows,range,impostors,reach,water,particles,lod,gi,tonemap,shafts,heathaze,night,planetshine,stars,nightgrade,clouds,cloudshadows,cloudfog,interiorgi,charlod,skin,interiorlamps,dayfires,closedinteriors,icons,blood,bloodsurfaces,footprints,parallax,displace,weld,tracers,fog,gihybrid,trails,contactfoam,gtao,lampshadows,ssr,lampwarmth,glass,exposure,ik,volhaze>   the game's look instead of Meitou's enhancements (default: all Meitou; --meitou <...> turns them back on; these ids also name the --ab switches)
           --show-keys              start with the key list overlay open (toggle with F10)
@@ -261,6 +264,9 @@ static class WorldCommandLine
             case "--object-distance": o.ObjectDistance = r.Float(); break;
             case "--distant-range": o.DistantZones = r.Float(); break;
             case "--grass-density": o.GrassDensity = Math.Clamp(r.Float(), 0.1f, 2); break;
+            case "--grass-range": o.GrassRange = Math.Clamp(r.Float(), 0.25f, 80); break;
+            case "--foliage-range": o.FoliageRange = Math.Clamp(r.Float(), 0.25f, 40); break;
+            case "--foliage-lod": o.FoliageLodScale = Math.Clamp(r.Float(), 0.1f, 4); break;
             case "--no-water": o.NoWater = true; break;
             case "--water-grid": o.WaterGrid = Math.Clamp(r.Int(), 64, 1024); break;
             case "--water-waves": o.WaterOcean = WaveResolution(r.Int()); break;

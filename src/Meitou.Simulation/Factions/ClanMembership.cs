@@ -248,7 +248,36 @@ static class ClanMembership
             return;
         }
 
-        var from = seat.Faction;
+        Split(world, data, other);
+    }
+
+    /// <summary>
+    /// The operator's kick of the member <paramref name="member"/>, the owner included, but not the last one: one with a seat (present or away) is
+    /// split off as the owner's kick does it; one not seated since the load only loses their binding, the characters staying with the faction.
+    /// </summary>
+    internal static void Expel(World world, PopulationData data, string member)
+    {
+        var players = world.Players;
+        var seat = players.Seats.FirstOrDefault(s => s.Id > 0 && s.MemberKey == member);
+        if ((seat?.Faction ?? players.FactionOfPlayer(member)) is not { Dissolved: false } from) return;
+        if (players.MembersOf(from, IsPlayed(world, players.Seats[0])).Count < 2) return;
+
+        if (seat is not null)
+        {
+            Split(world, data, seat);
+            return;
+        }
+
+        players.Unbind(member);
+        world.Post(from, Loc.Tr("{1} was kicked from {2}.", Loc.Tr("A player"), FactionLabel(data, from)));
+    }
+
+    /// <summary>
+    /// Moves <paramref name="other"/> into a new clan of their own with the characters that are theirs, telling both.
+    /// </summary>
+    static void Split(World world, PopulationData data, PlayerSeat other)
+    {
+        var from = other.Faction;
         string shown = FreeName(world, data, DefaultName(other.Name));
         if (Clans.Add(world, data, FreeId(data), shown) is not { } clan) return;
 
@@ -319,27 +348,38 @@ static class ClanMembership
             return;
         }
 
-        players.Invites.Remove(invite.To, invite.From);
         if (players.Seat(invite.From) is not { } inviter || players.Of(invite.Faction) is not { } target || inviter.Faction != target)
         {
+            players.Invites.Remove(invite.To, invite.From);
             world.Post(accept, Loc.Tr("The invitation is no longer open."));
             return;
         }
 
-        Join(world, data, seat, target, accept);
+        bool solo = seat.Faction != target && !Shared(world, seat.Faction);
+        var movers = solo ? AllMovable(world, seat, seat.Faction) : Movers(world, data, seat, accept, accept.Characters);
+
+        // Nobody plays a solo player's faction afterwards, so a character left there is lost to them. The invitation stays open to try again.
+        if (solo && !HasRoomFor(world, data, target, movers.Count))
+        {
+            world.Post(accept, Loc.Tr("{1} has no room for all your characters. It must have fewer characters or squads before you can join.",
+                FactionLabel(data, target)));
+            return;
+        }
+
+        players.Invites.Remove(invite.To, invite.From);
+        if (!Shared(world, target)) TagUnclaimed(world, inviter);
+        Join(world, data, seat, target, movers, solo);
         world.Post(target, Loc.Tr("{1} joined {2}.", seat.Name, FactionLabel(data, target)));
     }
 
     /// <summary>
-    /// Seats <paramref name="seat"/> on <paramref name="target"/> and moves its characters into new squad(s) there, as many as the faction's size
-    /// and squad limits take. When <paramref name="seat"/> was the sole member of its old faction, all living characters, money, houses/outposts,
-    /// completed research and known factions are merged automatically.
+    /// Seats <paramref name="seat"/> on <paramref name="target"/> and moves <paramref name="movers"/> into new squad(s) there, as many as the
+    /// faction's size and squad limits take. When <paramref name="seat"/> was the sole member of its old faction (<paramref name="wasSolo"/>), its
+    /// money, houses/outposts, completed research and known factions are merged automatically.
     /// </summary>
-    static void Join(World world, PopulationData data, PlayerSeat seat, PlayerFaction target, ClanAcceptCommand accept)
+    static void Join(World world, PopulationData data, PlayerSeat seat, PlayerFaction target, List<CharacterId> movers, bool wasSolo)
     {
         var from = seat.Faction;
-        bool wasSolo = from != target && !Shared(world, from);
-        var movers = wasSolo ? AllMovable(world, seat, from) : Movers(world, data, seat, accept, accept.Characters);
         var selected = seat.Selection.ToArray();
 
         Release(world, seat);
@@ -364,7 +404,8 @@ static class ClanMembership
     }
 
     /// <summary>
-    /// All living movable characters of <paramref name="faction"/>, in squad order (used when a solo player joins another clan).
+    /// All living characters of <paramref name="faction"/>, in squad order (used when a solo player joins another clan). One held out of the world
+    /// (<see cref="OfflineProtection"/>) counts too: nobody would be left to play it.
     /// </summary>
     static List<CharacterId> AllMovable(World world, PlayerSeat seat, PlayerFaction faction)
     {
@@ -375,12 +416,65 @@ static class ClanMembership
         {
             foreach (var id in squad.Members)
             {
-                if (!seen.Add(id) || !Clans.AvailableForSplit(table, seat, id)) continue;
+                if (!seen.Add(id) || !IsLivingMember(table, faction, id)) continue;
                 if (table.Cold(id.Slot)!.JoinedWith is not { } member || member == seat.MemberKey) list.Add(id);
             }
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="id"/> is a living player character of <paramref name="faction"/>, in the world or held out of it.
+    /// </summary>
+    static bool IsLivingMember(CharacterTable table, PlayerFaction faction, CharacterId id) =>
+        table.TryResolveKept(id, out int slot) && table.Cold(slot) is { IsPlayer: true, DiedTick: < 0 } cold && faction.Includes(cold);
+
+    /// <summary>
+    /// The living characters of <paramref name="faction"/>, those of offline members included (<see cref="SquadManagement.FactionHeads(World, PlayerFaction)"/>
+    /// counts only the ones in the world).
+    /// </summary>
+    static int LivingMembers(World world, PlayerFaction faction) =>
+        SquadManagement.PlayerSquads(world, faction).Sum(squad => squad.Members.Count(id => IsLivingMember(world.Characters, faction, id)));
+
+    /// <summary>
+    /// Whether <paramref name="target"/> can take <paramref name="count"/> characters of a player who joins it: within its character cap with that
+    /// player as a member, and within its squad limit once they are split into squads (<see cref="SquadManagement.SquadsInUse"/>).
+    /// </summary>
+    static bool HasRoomFor(World world, PopulationData data, PlayerFaction target, int count)
+    {
+        if (count == 0) return true;
+
+        int members = world.Players.HumanMembersOf(target) + 1;
+        int cap = SquadManagement.HeadCap(world.Settings.Server, world.Players.Mode, members, data.Bodies.MaxFactionSize);
+        if (SquadManagement.CappedHeads(world, target) + count > cap) return false;
+
+        int size = Math.Max(1, SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize));
+        int squads = (count + size - 1) / size;
+        return SquadManagement.SquadsInUse(world, target) + squads <= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads);
+    }
+
+    /// <summary>
+    /// The characters of <paramref name="seat"/>'s faction, which it plays alone until now, count as brought by it: a member who joins cannot take,
+    /// trade or dismiss them, as it cannot take a third member's.
+    /// </summary>
+    static void TagUnclaimed(World world, PlayerSeat seat)
+    {
+        foreach (var id in SquadManagement.PlayerSquads(world, seat.Faction).SelectMany(static squad => squad.Members))
+        {
+            if (IsLivingMember(world.Characters, seat.Faction, id)) world.Characters.Cold(id.Slot)!.JoinedWith ??= seat.MemberKey;
+        }
+    }
+
+    /// <summary>
+    /// The faction of the member a save names by <paramref name="key"/> (<see cref="PlayerSeat.MemberKey"/>): a bound player id's, or the host's,
+    /// whose key is the same in every game, while a host plays (<see cref="IsPlayed"/>); null for any other seat's key, whose number may be
+    /// somebody else's in the next game.
+    /// </summary>
+    internal static PlayerFaction? FactionOfSavedMember(World world, string key)
+    {
+        var host = world.Players.Seats[0];
+        return key == host.MemberKey && IsPlayed(world, host) ? host.Faction : world.Players.FactionOfPlayer(key);
     }
 
     /// <summary>
@@ -410,7 +504,7 @@ static class ClanMembership
         int squadSize = SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize);
         int room = Math.Max(0, SquadManagement.HeadCap(world, target, data.Bodies.MaxFactionSize) - SquadManagement.CappedHeads(world, target));
         int offset = 0;
-        while (offset < movers.Count && room > 0 && SquadManagement.LedSquads(world, target).Count < squadCap)
+        while (offset < movers.Count && room > 0 && SquadManagement.SquadsInUse(world, target) < squadCap)
         {
             int take = Math.Min(movers.Count - offset, Math.Min(room, squadSize));
             if (take <= 0) break;
@@ -437,6 +531,8 @@ static class ClanMembership
         long money = from.Money;
         from.Money = 0;
         target.Money += money;
+        world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+            Trading.EconomySource.ClanMerge, money, from.Index, target.Index));
         world.Post(target, Loc.Tr("{1} brought {2,num} cats.", seat.Name, money));
     }
 
@@ -445,7 +541,7 @@ static class ClanMembership
     /// </summary>
     internal static List<CharacterId> Admitted(World world, PopulationData data, PlayerFaction target, List<CharacterId> movers)
     {
-        if (movers.Count == 0 || SquadManagement.LedSquads(world, target).Count >= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads)) return [];
+        if (movers.Count == 0 || SquadManagement.SquadsInUse(world, target) >= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads)) return [];
 
         int room = SquadManagement.HeadCap(world, target, data.Bodies.MaxFactionSize) - SquadManagement.CappedHeads(world, target);
         return [.. movers.Take(Math.Clamp(room, 0, SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize)))];
@@ -492,7 +588,7 @@ static class ClanMembership
         int limit = Math.Max(squad, joined);
         if (Shared(world, seat.Faction))
         {
-            int available = Math.Max(joined, SquadManagement.FactionHeads(world, seat.Faction) - 1);
+            int available = Math.Max(joined, LivingMembers(world, seat.Faction) - 1);
             limit = Math.Min(limit, available);
         }
 
@@ -522,7 +618,8 @@ static class ClanMembership
 
     /// <summary>
     /// Living characters of <paramref name="seat"/>'s faction in squads explicitly delegated to <paramref name="seat"/>
-    /// (<see cref="FactionRoles.ControllersOf"/> contains <see cref="PlayerSeat.MemberKey"/>), exclusive squads first.
+    /// (<see cref="FactionRoles.ControllersOf"/> contains <see cref="PlayerSeat.MemberKey"/>), exclusive squads first. An exclusive squad's
+    /// characters that left the world with their offline player count too.
     /// </summary>
     static List<CharacterId> DelegatedMembers(World world, PlayerSeat seat, bool exclusiveOnly = false)
     {
@@ -539,7 +636,9 @@ static class ClanMembership
             var bucket = controllers.Count == 1 ? exclusive : shared;
             foreach (var id in squad.Members)
             {
-                if (Clans.CanTake(table, seat, id)) bucket.Add(id);
+                bool away = controllers.Count == 1 && IsLivingMember(table, seat.Faction, id)
+                    && table.Cold(id.Slot)! is { Departed: true } cold && Clans.ClaimOf(seat.Faction, cold) is null;
+                if (away || Clans.CanTake(table, seat, id)) bucket.Add(id);
             }
         }
 
@@ -584,9 +683,10 @@ static class ClanMembership
 
     /// <summary>
     /// Whether a player who is there (<see cref="IsPlayed"/>) commands the squad of <paramref name="cold"/>, a human faction's character: one of the
-    /// players its squad is delegated to (<see cref="FactionRoles.ControllersOf"/>) while it has any; else any seat of the faction that may control
-    /// it, which is every seat for an open squad and the owner alone for a squad denied to all. The owner does not count for a squad delegated to
-    /// others: it goes with them (<see cref="OfflineDepartures"/>). True for a character of no human faction, which nobody leaves alone.
+    /// players its squad is delegated to (<see cref="FactionRoles.ControllersOf"/>) while any of them is still a member of the faction; else any seat
+    /// of the faction that may control it, which is every seat for an open squad and the owner alone for a squad denied to all. The owner does not
+    /// count for a squad delegated to current members: it goes with them (<see cref="OfflineDepartures"/>). True for a character of no human faction,
+    /// which nobody leaves alone.
     /// </summary>
     internal static bool Attended(World world, CharacterCold cold, bool readyOnly = false)
     {
@@ -596,19 +696,37 @@ static class ClanMembership
         {
             if (seat.Faction != faction || !IsPlayed(world, seat)) continue;
             if (readyOnly && seat.LoadingView is not null) continue;
-            if (Commands(seat, cold.SquadId)) return true;
+            if (Commands(world, seat, cold.SquadId)) return true;
         }
 
         return false;
     }
 
     /// <summary>
-    /// A delegated squad follows its delegates even when its owner can also give it orders.
+    /// A delegated squad follows its delegates who are still in the faction even when its owner can also give it orders; a list naming only former
+    /// members falls back to <see cref="PlayerSeat.MayControl"/>.
     /// </summary>
-    internal static bool Commands(PlayerSeat seat, int squad) =>
-        seat.Faction.Roles.ControllersOf(squad) is { Count: > 0 } controllers
-            ? controllers.Contains(seat.MemberKey)
-            : seat.MayControl(squad);
+    internal static bool Commands(World world, PlayerSeat seat, int squad)
+    {
+        if (seat.Faction.Roles.ControllersOf(squad) is not { Count: > 0 } controllers) return seat.MayControl(squad);
+        if (controllers.Contains(seat.MemberKey)) return true;
+
+        return !HasActiveDelegate(world, seat.Faction, controllers) && seat.MayControl(squad);
+    }
+
+    /// <summary>
+    /// Whether any member key on <paramref name="controllers"/> still belongs to <paramref name="faction"/>.
+    /// </summary>
+    static bool HasActiveDelegate(World world, PlayerFaction faction, IReadOnlyList<string> controllers)
+    {
+        bool hostPlays = IsPlayed(world, world.Players.Seats[0]);
+        for (int i = 0; i < controllers.Count; i++)
+        {
+            if (world.Players.IsMember(faction, controllers[i], hostPlays)) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Lets go of what the seat has in hand from its old faction: the item on its mouse goes back where it came from, its inventory, loot and trade
@@ -647,6 +765,7 @@ static class ClanMembership
         world.Players.MoveSeat(seat, clan);
         seat.Selection.AddRange(movers);
         seat.Squad = squad?.Id ?? -1;
+        world.Departures.Return(world);
     }
 
     /// <summary>

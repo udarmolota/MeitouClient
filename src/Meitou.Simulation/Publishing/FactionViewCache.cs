@@ -47,9 +47,24 @@ internal sealed class FactionViewCache(World world)
     int _warVersion = -1;
 
     /// <summary>
-    /// Per-faction capped head and led-squad counts reused across publishes.
+    /// Per-faction capped head and led-squads-in-use counts reused across publishes.
     /// </summary>
     readonly Dictionary<int, (int Heads, int Squads)> _counts = [];
+
+    /// <summary>
+    /// Per-faction human member counts reused across publishes (<see cref="PlayerRoster.CountHumanMembers"/>).
+    /// </summary>
+    readonly Dictionary<PlayerFaction, int> _members = [];
+
+    /// <summary>
+    /// The ticks a server keeps <see cref="_counts"/> and <see cref="_members"/> for: the head counts of a list, taken from every clan's squads.
+    /// </summary>
+    const int ServerCountTicks = 6;
+
+    /// <summary>
+    /// The tick <see cref="_counts"/> and <see cref="_members"/> were last taken at; -1 before.
+    /// </summary>
+    long _countedAt = -1;
 
     /// <summary>
     /// How often the human factions, treaties, coalitions, or wars changed (<see cref="WorldSnapshot.FactionsRevision"/>).
@@ -63,7 +78,13 @@ internal sealed class FactionViewCache(World world)
     {
         var relations = population?.Relations;
         var roster = world.Players;
-        CountHeadsAndSquads(roster);
+        if (!KeepsCounts())
+        {
+            _countedAt = world.Tick;
+            CountHeadsAndSquads(roster);
+            roster.CountHumanMembers(_members);
+        }
+
         bool coalSame = _coalitionVersion == roster.Coalitions.Version;
         bool warSame = _warVersion == roster.Wars.Version;
         if (HumansMatch(roster, relations) && TreatiesMatch(relations) && coalSame && warSame) return _humans;
@@ -87,7 +108,14 @@ internal sealed class FactionViewCache(World world)
     }
 
     /// <summary>
-    /// Fills <see cref="_counts"/> with each human faction's capped living heads and led squad count in one pass over player squads.
+    /// Whether the counts of an earlier publish still serve this one: on a server for <see cref="ServerCountTicks"/>, but not when a tick is
+    /// published again (<see cref="World.RepeatedPublish"/>).
+    /// </summary>
+    bool KeepsCounts() =>
+        world.Settings.Server is not null && !world.RepeatedPublish && _countedAt >= 0 && world.Tick - _countedAt < ServerCountTicks;
+
+    /// <summary>
+    /// Fills <see cref="_counts"/> with each human faction's capped living heads and count of led squads in use in one pass over player squads.
     /// </summary>
     void CountHeadsAndSquads(PlayerRoster roster)
     {
@@ -98,7 +126,7 @@ internal sealed class FactionViewCache(World world)
             if (squad.Dead || squad.PlatoonId >= 0 || roster.Of(squad.Faction) is not { Exists: true, Dissolved: false }) continue;
 
             _counts.TryGetValue(squad.Faction, out var entry);
-            if (!squad.Independent) entry.Squads++;
+            if (!squad.Independent && squad.InUse) entry.Squads++;
             if (!squad.Uncounted)
             {
                 foreach (var id in squad.Members)
@@ -147,6 +175,7 @@ internal sealed class FactionViewCache(World world)
             PlayerName = seat.PlayerName,
             Role = seat.Faction.Roles.RoleOf(seat.MemberKey),
             HideName = seat.HideName,
+            VoiceMuted = seat.VoiceMuted,
         };
 
     /// <summary>
@@ -161,7 +190,7 @@ internal sealed class FactionViewCache(World world)
             var cur = _seats[i];
             var seat = seats[i];
             if (cur.Seat != seat.Id || cur.Faction != seat.Faction.Index || cur.Away != seat.Away
-                || cur.HideName != seat.HideName || cur.PlayerName != seat.PlayerName
+                || cur.HideName != seat.HideName || cur.VoiceMuted != seat.VoiceMuted || cur.PlayerName != seat.PlayerName
                 || cur.Role != seat.Faction.Roles.RoleOf(seat.MemberKey))
             {
                 return false;
@@ -208,9 +237,10 @@ internal sealed class FactionViewCache(World world)
         _counts.TryGetValue(faction.Index, out var entry);
         return new(faction.Index, relations?.FactionOf(faction.Index)?.Id ?? "", faction.FactionName, roster.IsOtherHuman(faction.Index))
         {
-            HumanMembers = roster.HumanMembersOf(faction),
+            HumanMembers = _members.GetValueOrDefault(faction),
             CappedHeads = entry.Heads,
             SquadCount = entry.Squads,
+            Tag = faction.FactionTag,
         };
     }
 
@@ -230,8 +260,9 @@ internal sealed class FactionViewCache(World world)
             string id = relations?.FactionOf(faction.Index)?.Id ?? "";
             if (cur.Index != faction.Index || cur.Id != id || cur.Name != faction.FactionName
                 || cur.Clan != roster.IsOtherHuman(faction.Index)
-                || cur.HumanMembers != roster.HumanMembersOf(faction)
-                || cur.CappedHeads != entry.Heads || cur.SquadCount != entry.Squads)
+                || cur.HumanMembers != _members.GetValueOrDefault(faction)
+                || cur.CappedHeads != entry.Heads || cur.SquadCount != entry.Squads
+                || cur.Tag != faction.FactionTag)
             {
                 return false;
             }

@@ -34,6 +34,11 @@ internal sealed class MeitouCharacterEditor
     float _openProgress;
 
     /// <summary>
+    /// The editor is drawn after the HUD popup pass, so it draws its own dropdown above its panels.
+    /// </summary>
+    readonly KitDropdown _townMenu = new();
+
+    /// <summary>
     /// What kind of Grid Picker dialog is currently open.
     /// </summary>
     enum GridPickerKind
@@ -138,6 +143,7 @@ internal sealed class MeitouCharacterEditor
             return false;
         }
 
+        if (panel.Draft(session.Current) is { } shown) session.Tab = shown.ShownTab(session.Tab);
         if (session.Current != _lastChar || session.Tab != _lastTab)
         {
             _lastChar = session.Current;
@@ -155,7 +161,7 @@ internal sealed class MeitouCharacterEditor
         canvas.Scale = s;
         bool modalAbove = player.FaithfulScreens.IsOpen("message") || player.FaithfulScreens.IsOpen("menu")
             || player.FaithfulScreens.IsOpen("file");
-        canvas.Input.BlockedByWindow = modalAbove;
+        canvas.Input.BlockedByWindow = modalAbove || _townMenu.IsOpen;
 
         bool isAnimal = session.Animals.Contains(session.Current);
         var draft = isAnimal ? null : panel.Draft(session.Current);
@@ -171,7 +177,7 @@ internal sealed class MeitouCharacterEditor
         canvas.Input.RegisterOverlayHitArea(leftR);
 
         canvas.Renderer.PushOpacity(ease);
-        DrawLeftPanel(canvas, player, panel, session, draft, isAnimal, leftR, s);
+        DrawLeftPanel(canvas, player, panel, session, draft, isAnimal, leftR, s, modalAbove);
         canvas.Renderer.PopOpacity();
 
         // Right panel (Body / Face / Hair) slides in from right edge for non-animal characters.
@@ -195,6 +201,8 @@ internal sealed class MeitouCharacterEditor
                 portraitAtlas, portraitAtlasW, portraitAtlasH, s);
         }
 
+        canvas.Input.BlockedByWindow = modalAbove;
+        _townMenu.FlushPopup(canvas, viewportW, viewportH);
         canvas.Input.BlockedByWindow = prevBlocked;
         canvas.Scale = prevScale;
         return true;
@@ -209,7 +217,7 @@ internal sealed class MeitouCharacterEditor
     /// Clothes/Import/Export, and Confirm).
     /// </summary>
     void DrawLeftPanel(KitCanvas canvas, PlayerInterface player, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
-        CharacterDraft? draft, bool isAnimal, UiRect winR, float s)
+        CharacterDraft? draft, bool isAnimal, UiRect winR, float s, bool modalAbove)
     {
         float pad = Pad * s;
         float innerW = winR.Width - pad * 2f;
@@ -242,6 +250,15 @@ internal sealed class MeitouCharacterEditor
         float gap = 6f * s;
         float bottomReserved = confirmH + 8f * s + toolsH + (showShapesToggle && !isAnimal ? toolsH + gap : 0f) + 10f * s + pad;
         float bottomY = winR.Y + winR.Height - bottomReserved;
+        if (session.SpawnTowns is { } towns)
+        {
+            bottomY -= toolsH + gap;
+            var town = new UiRect(x, bottomY + 10f * s, innerW, toolsH);
+            bool blocked = canvas.Input.BlockedByWindow;
+            canvas.Input.BlockedByWindow = modalAbove;
+            _townMenu.Draw(canvas, KitMotion.Id(0x7E15u), town, towns.Labels, towns.Selected, towns.Select, fontSize: 12f);
+            canvas.Input.BlockedByWindow = blocked;
+        }
 
         if (!isAnimal && draft is not null && panel.EditorData is { } data)
         {
@@ -460,12 +477,12 @@ internal sealed class MeitouCharacterEditor
     static Vector2 ArcPoint(Vector2 centre, float radius, float angle) => centre + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * radius;
 
     /// <summary>
-    /// Draws the dark-iron Race, Subrace, and Gender card with optional creation-mode cycle arrows and Race/Subrace Grid Picker triggers.
+    /// Draws the dark-iron Race, Subrace, and Gender card with optional cycle arrows and Race/Subrace Grid Picker triggers when the session permits.
     /// </summary>
     void DrawRaceCard(KitCanvas canvas, PlayerInterface player, CharacterEditorPanel panel, CharacterEditorPanel.EditorSession session,
         CharacterDraft draft, GameDatabase db, UiRect cardR, float s)
     {
-        bool creation = session.Kind == EditKind.Creation;
+        bool canChangeRaceAndSex = session.CanChangeRaceAndSex;
         var groups = panel.EditorRaces(db);
         var (g, _) = CharacterEditorPanel.RaceSlotOf(session, groups, draft.Race);
 
@@ -477,7 +494,7 @@ internal sealed class MeitouCharacterEditor
         float rowH = (cardR.Height - p * 2f) / 3f;
         float y = cardR.Y + p;
 
-        bool canPickRace = creation && groups.Count > 1;
+        bool canPickRace = canChangeRaceAndSex && groups.Count > 1;
         var (raceStep, raceGridToggle) = DrawCyclePickerRow(canvas, 0x7E20u, new UiRect(cardR.X + p, y, cardR.Width - p * 2f, rowH),
             CharacterEditorPanel.EditorCaption("lbRace"), raceName, canPickRace, _gridPickerKind == GridPickerKind.Race, s);
         if (raceStep != 0 && groups.Count > 1)
@@ -492,7 +509,7 @@ internal sealed class MeitouCharacterEditor
         canvas.Rule(cardR.X + p, y + rowH, cardR.Width - p * 2f, soft: true);
         y += rowH;
 
-        bool canPickSubrace = creation && g >= 0 && groups[g].Races.Count > 1;
+        bool canPickSubrace = canChangeRaceAndSex && g >= 0 && groups[g].Races.Count > 1;
         var (subStep, subGridToggle) = DrawCyclePickerRow(canvas, 0x7E28u, new UiRect(cardR.X + p, y, cardR.Width - p * 2f, rowH),
             CharacterEditorPanel.EditorCaption("lbSubRace"), subraceName, canPickSubrace, _gridPickerKind == GridPickerKind.Subrace, s);
         if (subStep != 0 && g >= 0 && groups[g].Races.Count > 1)
@@ -508,7 +525,7 @@ internal sealed class MeitouCharacterEditor
         y += rowH;
 
         int genderStep = DrawCycleRow(canvas, 0x7E24u, new UiRect(cardR.X + p, y, cardR.Width - p * 2f, rowH),
-            CharacterEditorPanel.EditorCaption("lbGender"), genderName, creation && !draft.Race.GetBool("single gender"), s);
+            CharacterEditorPanel.EditorCaption("lbGender"), genderName, canChangeRaceAndSex && !draft.Race.GetBool("single gender"), s);
         if (genderStep != 0)
             draft.SetFemale(!draft.Female, session.Seed++);
     }
@@ -691,7 +708,7 @@ internal sealed class MeitouCharacterEditor
 
         canvas.Plate(winR, canvas.Tokens.RadiusWindow, tileOffset: new Vector2(-220f, -20f));
 
-        // Top tab bar: BODY, FACE, HAIR (active tab uses worn parchment).
+        // Top tab bar: BODY, FACE, HAIR (active tab uses worn parchment; HAIR greyed for a race without hair).
         float tabH = 34f * s;
         float tabGap = 6f * s;
         float tabW = (innerW - tabGap * 2f) / 3f;
@@ -708,7 +725,7 @@ internal sealed class MeitouCharacterEditor
             bool active = session.Tab == tab;
             bool clicked = active
                 ? canvas.PaperButton(KitMotion.Id(0x7E40u, i), tr, label, fontSize: 12.5f)
-                : canvas.ForgedButton(KitMotion.Id(0x7E40u, i), tr, label, fontSize: 12.5f);
+                : canvas.ForgedButton(KitMotion.Id(0x7E40u, i), tr, label, disabled: !draft.HasTab(tab), fontSize: 12.5f);
             if (clicked && !active)
             {
                 session.Tab = tab;
@@ -774,7 +791,7 @@ internal sealed class MeitouCharacterEditor
 
     /// <summary>
     /// Draws a Face / Hair / Beard / ModChoice picker row with <c>&lt;</c> <c>&gt;</c> steppers and a <c>GRID</c> button that opens the
-    /// interactive Grid Picker dialog.
+    /// interactive Grid Picker dialog; a disabled row (a single head) is greyed and its buttons do nothing.
     /// </summary>
     void DrawPickerRow(KitCanvas canvas, PlayerInterface player, CharacterDraft draft, EditorControl ctrl, int index, UiRect rowR, float s)
     {
@@ -794,28 +811,29 @@ internal sealed class MeitouCharacterEditor
         var leftBtnR = new UiRect(ctrlX, btnY, arrowSz, arrowSz);
         var nameR = new UiRect(leftBtnR.X + arrowSz + 4f * s, btnY,
             MathF.Max(40f, rightBtnR.X - (leftBtnR.X + arrowSz + 4f * s) - 4f * s), arrowSz);
+        bool off = !ctrl.Enabled;
 
-        if (canvas.ForgedButton(KitMotion.Id(0x7E60u, index * 4), leftBtnR, "<", fontSize: 12f, uppercase: false))
+        if (canvas.ForgedButton(KitMotion.Id(0x7E60u, index * 4), leftBtnR, "<", disabled: off, fontSize: 12f, uppercase: false))
             draft.Step(ctrl, -1);
 
         string shownName = ctrl.Kind is EditorControlKind.ModChoice or EditorControlKind.ModPick ? draft.ChoiceName(ctrl)
             : draft.ShownOptionName(ctrl.Kind);
         var pick = draft.ShownPick(ctrl);
-        bool greyed = pick?.Unavailable is not null;
+        bool greyed = off || pick?.Unavailable is not null;
         string? tooltip = pick is null ? null : CharacterEditorPanel.PickTooltip(pick);
         bool gridActive = _gridPickerKind == GridPickerKind.Control && _gridPickerControl == ctrl;
-        var (nHov, _, nClick, _, _) = canvas.Input.Interact(KitMotion.Id(0x7E60u, index * 4 + 1), nameR, tooltip, focusable: false);
+        var (nHov, _, nClick, _, _) = off ? default : canvas.Input.Interact(KitMotion.Id(0x7E60u, index * 4 + 1), nameR, tooltip, focusable: false);
         canvas.Renderer.Rect(nameR, nHov || gridActive ? UiTokens.Rgba(36, 30, 24, 0.94f) : UiTokens.Rgba(15, 13, 11, 0.92f),
             3f * s, gridActive ? canvas.Tokens.BrassLight : nHov ? canvas.Tokens.PaperLight with { W = 0.45f } : canvas.Tokens.MetalEdge, 1f);
         string fittedVal = canvas.Renderer.FitText(shownName, nameR.Width - 10f * s, 12.5f * s);
         var valueInk = greyed ? canvas.DisabledInk : gridActive || nHov ? canvas.Tokens.PaperLight : canvas.Tokens.Main;
         canvas.DrawCenteredText(fittedVal, nameR, 12.5f * s, valueInk);
 
-        if (canvas.ForgedButton(KitMotion.Id(0x7E60u, index * 4 + 2), rightBtnR, ">", fontSize: 12f, uppercase: false))
+        if (canvas.ForgedButton(KitMotion.Id(0x7E60u, index * 4 + 2), rightBtnR, ">", disabled: off, fontSize: 12f, uppercase: false))
             draft.Step(ctrl, 1);
 
         bool gridClick = canvas.ForgedButton(KitMotion.Id(0x7E60u, index * 4 + 3), gridBtnR, TitleMenu.UpperTr("All"),
-            selected: gridActive, fontSize: 11.5f);
+            selected: gridActive, disabled: off, fontSize: 11.5f);
         if (gridClick || nClick)
             ToggleGridPicker(GridPickerKind.Control, ctrl, player);
     }
@@ -1198,7 +1216,7 @@ internal sealed class MeitouCharacterEditor
             return true;
         }
 
-        if (session.Kind != EditKind.Creation || panel.EditorData is not { } data) return false;
+        if (!session.CanChangeRaceAndSex || panel.EditorData is not { } data) return false;
         var groups = panel.EditorRaces(data.Db);
         var (g, r) = CharacterEditorPanel.RaceSlotOf(session, groups, draft.Race);
 

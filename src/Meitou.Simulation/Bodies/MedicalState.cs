@@ -156,6 +156,12 @@ public sealed partial class MedicalState
     public float Bleeding { get; private set; }
 
     /// <summary>
+    /// Per-tick stump blood-loss sum (original <c>MedicalSystem +0x74</c>, 0 without a bleeding stump): used by <see cref="FirstAidNeeds"/>
+    /// instead of the global <c>extra blood loss from bodyparts</c> multiplier (#3753).
+    /// </summary>
+    public float ExtraBloodLoss { get; private set; }
+
+    /// <summary>
     /// Save key <c>hung</c>: the hunger level 0 to 3 (3 full; 2 and above well fed, below 1 starving).
     /// </summary>
     public float Hunger { get => _hunger; set { _hunger = value; _hungerDrain = 0; } }
@@ -237,6 +243,12 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
+    /// Set when the blow that killed the character has been charged to its striker (<see cref="Combat.CombatSystem.Died"/> then charges nobody);
+    /// never saved.
+    /// </summary>
+    internal bool DeathCharged { get; set; }
+
+    /// <summary>
     /// Set when blood reached 0 or while a limb is freshly cut off (<c>+0x163 bloodlossTrauma</c>, <see cref="HasFreshStump"/>); clears only on a
     /// tick that finds blood below capacity and then above 25 (docs/game/character-stats.md "Blood and KO"). While set, a conscious character goes
     /// down only under -25, and the HUD's Toughness XP shows "Blood loss trauma: +2x".
@@ -299,6 +311,20 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
+    /// Whether any leg part is amputated or crushed (no prosthetic fitted): such a character cannot leave a bed on its own (#3692).
+    /// </summary>
+    public bool MissingLeg
+    {
+        get
+        {
+            foreach (var p in Parts)
+                if (p.IsLeg && p.Limb is LimbState.Stump or LimbState.Crushed) return true;
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// The original's forced crawl (posture 2, <c>FUN_140649320</c>, <b>Observed</b>): a conscious character with a stats object (not an animal) any
     /// of whose legs is down by <see cref="HealthPart.LegDown"/>. One leg is enough; it moves at <see cref="Speed.CrawlSpeed"/> and plays the
     /// grounded clips. Read live, so a hit shows at once.
@@ -314,13 +340,14 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
-    /// Cached <see cref="LegsDown"/> result, valid while <see cref="_legsDownKnown"/> and the part version and KO point match.
+    /// The last <see cref="LegsDown"/> answer in one word, so the looks of several threads read and write it without a lock: the KO point's bits
+    /// (high half), the part version (its low 31 bits) and the answer (bit 0); <see cref="LegsDownUnknown"/> for none.
     /// </summary>
-    (int Version, float KoPoint, bool Down) _legsDownCache;
+    long _legsDownCache = LegsDownUnknown;
     /// <summary>
-    /// Whether <see cref="_legsDownCache"/> holds a valid entry.
+    /// No cached <see cref="LegsDown"/>: the KO point's half is a NaN no KO point has.
     /// </summary>
-    bool _legsDownKnown;
+    const long LegsDownUnknown = -1;
 
     /// <summary>
     /// Cached <see cref="PartVersion"/> when every part was verified pristine (full flesh, zero stun/bandage/rig/wear, original limb),
@@ -411,27 +438,26 @@ public sealed partial class MedicalState
         {
             if (!HasStatsObject || !_legKoKnown) return false;
 
-            int version = PartVersion();
             float ko = LegKoPoint;
-            lock (_summaryLock)
-            {
-                if (_legsDownKnown && _legsDownCache.Version == version && _legsDownCache.KoPoint.Equals(ko)) return _legsDownCache.Down;
+            long key = (long)BitConverter.SingleToInt32Bits(ko) << 32 | (uint)PartVersion() << 1;
+            long cached = Volatile.Read(ref _legsDownCache);
+            if ((cached & ~1L) == key) return (cached & 1) != 0;
 
-                bool down = false;
-                foreach (var p in _parts)
-                {
-                    if (p.IsLeg && p.LegDown(ko))
-                    {
-                        down = true;
-                        break;
-                    }
-                }
-
-                _legsDownCache = (version, ko, down);
-                _legsDownKnown = true;
-                return down;
-            }
+            bool down = AnyLegDown(ko);
+            Volatile.Write(ref _legsDownCache, down ? key | 1 : key);
+            return down;
         }
+    }
+
+    /// <summary>
+    /// Whether any leg is down at the KO point <paramref name="ko"/> (<see cref="HealthPart.LegDown"/>), from the parts themselves.
+    /// </summary>
+    bool AnyLegDown(float ko)
+    {
+        foreach (var p in _parts)
+            if (p.IsLeg && p.LegDown(ko)) return true;
+
+        return false;
     }
 
     /// <summary>
@@ -653,9 +679,10 @@ public sealed partial class MedicalState
         lock (_summaryLock)
         {
             _summaryKnown = false;
-            _legsDownKnown = false;
             _aidBaseKnown = false;
         }
+
+        Volatile.Write(ref _legsDownCache, LegsDownUnknown);
     }
 
     /// <summary>
@@ -931,6 +958,24 @@ public sealed partial class MedicalState
             foreach (var p in _parts)
                 if (p.Limb == LimbState.Replaced && p.Replacement is not null && p.Template.Type is BodyPartType.Arm or BodyPartType.Leg) return true;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The sum of the fitted prosthetics' <c>unarmed damage bonus</c> (<see cref="LimbReplacement.UnarmedDamageBonus"/>, truncated to an int as the
+    /// original stores and displays it) across arms and legs.
+    /// </summary>
+    public int UnarmedDamageBonus
+    {
+        get
+        {
+            int bonus = 0;
+            foreach (var p in _parts)
+            {
+                if (p.Limb == LimbState.Replaced && p.Replacement is { } r && p.Template.Type is BodyPartType.Arm or BodyPartType.Leg)
+                    bonus += r.UnarmedDamageBonus(p.ReplacementQuality);
+            }
+            return bonus;
         }
     }
 

@@ -9,6 +9,11 @@ namespace Meitou.Simulation.Movement;
 internal sealed class GroupSpeeds
 {
     /// <summary>
+    /// How far a runner can lead the centre before easing down to the shared pace, in world units.
+    /// </summary>
+    const float FreeLead = 30;
+
+    /// <summary>
     /// Only an existing player group can carry its pace into combat. A lone order still regroups the selection first.
     /// </summary>
     internal static bool KeepsCombatPace(World world, CharacterCold cold) =>
@@ -37,7 +42,8 @@ internal sealed class GroupSpeeds
 
     /// <summary>
     /// <c>SpeedGroup::getSpeed</c> (<c>1407f5740</c>, docs/game/pathfinding.md "Speed groups"), once per tick: a group's speed is the lowest top
-    /// speed of its members not down and not carried, its centre their mean position and its direction the sum of their velocities (last tick's).
+    /// speed of its members not down and not carried, whatever their own speed mode, its centre their mean position and its direction the sum of
+    /// their velocities (last tick's).
     /// </summary>
     public void Gather(World world)
     {
@@ -76,21 +82,40 @@ internal sealed class GroupSpeeds
     }
 
     /// <summary>
-    /// Adds slot <paramref name="s"/> to its speed group in <see cref="_acc"/> when eligible; returns whether it was added.
+    /// Ordinary runners on the same ground click share a pace only for that order.
+    /// </summary>
+    internal static bool RunsTogether(CharacterCold cold) =>
+        cold is { IsPlayer: true, RunSpeed: SpeedMode.Free, OrderMove: true, OrderQueue.Front: { Started: true, RunGroup: >= 0 } };
+
+    /// <summary>
+    /// The order's temporary key or the player's explicit speed group.
+    /// </summary>
+    static int Key(CharacterCold cold) => RunsTogether(cold) ? cold.OrderQueue.Front!.RunGroup : cold.SpeedGroup;
+
+    /// <summary>
+    /// Adds slot <paramref name="s"/>, when it is up and not carried, to its speed group and its order's temporary one; returns whether it is in a
+    /// speed group.
     /// </summary>
     bool Accumulate(CharacterTable table, ReadOnlySpan<CharacterHot> prev, int s)
     {
-        if (!prev[s].Alive || table.Cold(s) is not { RunSpeed: SpeedMode.Group, SpeedGroup: >= 0 } c || c.Medical is { Incapacitated: true }
-            || !c.CarriedBy.IsNone)
-        {
+        if (!prev[s].Alive || table.Cold(s) is not { } c || c.Medical is { Incapacitated: true } || !c.CarriedBy.IsNone)
             return false;
-        }
+        if (RunsTogether(c)) Add(c.OrderQueue.Front!.RunGroup, in prev[s]);
+        if (c.SpeedGroup < 0) return false;
 
-        if (!_acc.TryGetValue(c.SpeedGroup, out var a)) a = (float.MaxValue, Vector2.Zero, 0, Vector2.Zero);
-
-        _acc[c.SpeedGroup] = (MathF.Min(a.Speed, prev[s].MaxSpeed), a.Sum + new Vector2(prev[s].Position.X, prev[s].Position.Z), a.N + 1,
-            a.Dir + new Vector2(prev[s].Velocity.X, prev[s].Velocity.Z));
+        Add(c.SpeedGroup, in prev[s]);
         return true;
+    }
+
+    /// <summary>
+    /// Adds a member to group <paramref name="key"/> in <see cref="_acc"/>.
+    /// </summary>
+    void Add(int key, in CharacterHot member)
+    {
+        if (!_acc.TryGetValue(key, out var a)) a = (float.MaxValue, Vector2.Zero, 0, Vector2.Zero);
+
+        _acc[key] = (MathF.Min(a.Speed, member.MaxSpeed), a.Sum + new Vector2(member.Position.X, member.Position.Z), a.N + 1,
+            a.Dir + new Vector2(member.Velocity.X, member.Velocity.Z));
     }
 
     /// <summary>
@@ -102,11 +127,21 @@ internal sealed class GroupSpeeds
     /// </summary>
     public float Of(World world, int slot, CharacterCold cold, Vector3 at)
     {
-        if (cold.SpeedGroup < 0 || !_speedGroups.TryGetValue(cold.SpeedGroup, out var g))
+        if (!_speedGroups.TryGetValue(Key(cold), out var g))
             return cold.IsPlayer ? float.MaxValue : SlowestOfSquad(world, cold);
 
         var off = new Vector2(at.X, at.Z) - g.Centre;
-        return Vector2.Dot(off, g.Direction) > 0 ? g.Speed * MathF.Max(0.8f, 1 - 0.001f * off.Length()) : g.Speed;
+        float ahead = Vector2.Dot(off, g.Direction);
+        if (RunsTogether(cold))
+        {
+            if (ahead <= 0) return float.MaxValue;
+
+            // Let runners behind catch up. Taper the extra speed over one second as the leader reaches the allowed gap.
+            float lead = ahead / g.Direction.Length();
+            return g.Speed + MathF.Max(0, FreeLead - lead);
+        }
+
+        return ahead > 0 ? g.Speed * MathF.Max(0.8f, 1 - 0.001f * off.Length()) : g.Speed;
     }
 
     /// <summary>

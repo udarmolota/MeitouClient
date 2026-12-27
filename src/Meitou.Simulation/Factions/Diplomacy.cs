@@ -26,7 +26,7 @@ static class Diplomacy
             return;
         }
 
-        if (LeadersOnly(world, own, other, command) is { } refusal && !Leadership.LeadsDiplomacy(seat))
+        if (LeadersOnly(world, own, other, command) is { } refusal && !Leadership.Leads(seat))
         {
             world.Post(command, refusal);
             return;
@@ -162,6 +162,12 @@ static class Diplomacy
         if (data.Relations.Treaty(own.Index, other.Index) == FactionTreaty.War)
         {
             if (!automatic) world.Post(own, Loc.Tr("You are already at war with {1}.", Label(data, other)));
+            return;
+        }
+
+        if (world.Offline.WarBlocked(other.Index))
+        {
+            if (!automatic) world.Post(own, Loc.Tr("{1} is offline.", Label(data, other)));
             return;
         }
 

@@ -9,8 +9,8 @@ original's behaviour), or is to get one.
   with 64668, whose `target race` is Skeleton. A Talk from an organic character passes it through a Skeleton squad mate, but the talk stays with
   the talker ([player conversation](game/dialogue.md#player-conversation), [retargeting](game/dialogue.md#retargeting)). The reply 64669
   ("Yeah, my parts are wearing out" / "Yeah, I need some fixing") has no conditions, so the organic talker says it.
-- **Fix**: hide that reply when the speaker's race is not a robot and none of its limbs is replaced, as DC 79 HAS_ROBOT_LIMBS tests. Alternatively,
-  hand the conversation to the squad mate the opening line's search found.
+- **Fix** (Fixes setting "Hide robot replies from organics", `World.RobotReplyFix`, on by default): hide player replies to a robot-only line when
+  the speaker's race is not a robot and none of its limbs is replaced, as DC 79 HAS_ROBOT_LIMBS tests.
 
 ## Building window over the extended information panel (#1544)
 
@@ -134,10 +134,7 @@ original's behaviour), or is to get one.
 
 - **Original** (**Verified** by the TaskData tables, [animals in beds](game/ai-tasks.md#animals-in-beds)): no row of the animal repertoire provides
   not-in-bed, so an animal laid in a bed knocked out lies on once it wakes, fights nobody and is hit freely (the "gorillo boxing" exploit).
-- **Fix** (Fixes setting "Animals get out of bed to fight", `World.AnimalBedFix`, on by default): while its danger score is above 0 (the bed danger
-  that gets a person up through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home), an animal in a bed plans the
-  get-out-of-bed rows as a person does (`Repertoire.CanLeaveBed`, `Repertoire.ProvidersOf`) and gets up to fight; out of danger it lies on as in the
-  original, so an animal laid in a bed to heal stays there.
+- **Fix** (Fixes setting "Animals get out of bed to fight", `World.AnimalBedFix`, on by default): an NPC's animal leaves a bed when its danger score is above 0 (the bed danger that gets a person up through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home). A player's animal leaves it when somebody attacks it, on an order, and for its jobs or by itself once every part of its body that can heal is above 0.9 of its maximum (#3724; **engine choice**, as is that an enemy it only senses does not get a wounded one up); a wounded one laid in a bed stays there although it has a job such as Follow or Bodyguard (#3844). Damaged robotic parts count only in a Skeleton repair bed that has power, the one bed that repairs them; a crushed limb never counts. A code mod can keep a healed one lying (`IBedRestFilter`, [modding](modding.md)). Else it lies on as in the original (`Repertoire.CanLeaveBed`, `Repertoire.ProvidersOf`).
 
 ## Squads stand by their relaxing leader (#2203)
 
@@ -271,6 +268,20 @@ original's behaviour), or is to get one.
   `HungerRate > 0` to eat from inventory, backpacks and the ground (`FeedSystem.SlowWorld`, `FeedSystem.EatDesire`) and to fetch food from storage
   (`TownDutySystem.NpcFoodDesire`), while zero-hunger-rate robots still do not eat or fetch food. Off gates eating on `!race.IsRobot` alone.
 
+## Full bags cannot eat from a food store
+
+- **Original** (**Verified**, [state 82](game/ai-tasks.md#statetype-ids), [244](game/ai-tasks.md#perma-jobs),
+  [eating](game/character-stats.md#eating)): 243 starts only when the bag has room for the item 244 would take. Without room the plan ditches
+  cargo first (114, 93). Eating then bites from the character's own items or backpack, not from the store. Any item that fills the grid does
+  this: Greenfruit (`42309-changes_otto.mod` in `rebirth.mod`: `item function` 0, 3 x 3, `stackable` 1), Wheatstraw (`1913-gamedata.base`:
+  `item function` 0, 5 x 5, `stackable` 1), Raw Iron (`1866-gamedata.base`: `item function` 0, 3 x 4, `stackable` 1; `rebirth.mod` 2 x 3) and
+  Steel bars (`579-gamedata.base`: `item function` 0, 6 x 1, `stackable` 1) are not food, so they fill the grid and do not count as carried
+  food. A bag with no room for the take, and nowhere the ditch step will put the cargo, leaves the character idle and hungry.
+- **Fix** (Fixes setting "Eat from a food store with a full bag", `World.FullBagStoreEatFix`, on by default): when the take would not fit and
+  the character is hungry and the store holds a meal it would bite (`FeedSystem.StoreBite`), 243 still starts, with no ditch first (`TownDutySystem.FoodRoom`). At the store, if
+  the take still moves nothing, `FeedSystem.EatFromStore` takes one bite from the store's inventory and leaves the bag as it is. Off keeps
+  the original's room test and ditch-or-idle path.
+
 ## Colourable armour and backpacks marked `dont colorise`
 
 - **Original** (**Verified**, merged base data `gamedata.base`, `Newwworld.mod`, `Dialogue.mod`, `rebirth.mod`; [clothing colours](characters.md#clothing-colours)):
@@ -281,10 +292,11 @@ original's behaviour), or is to get one.
   player-crafted copies wearing a faction dye show those pieces undyed.
 - **Observed** in Meitou (Advanced, "Dye all colourable player gear"). Off respects `dont colorise`. Per item lets player factions opt in
   on individual pieces with a colour map. On shows dye on all such player gear by default. Normally dyeable gear starts enabled in all modes.
-  The drop below the inventory eye toggles dye on that item. Its explicit choice (`meitou dye`) travels with it and overrides client defaults
+  The drop below the inventory eye toggles dye on that item; resetting custom faction dye or disabling faction dye on a normally colourable item restores the item record's own `color` (e.g. Thieves' Backpack black, #3702) instead of leaving it undyed. Its explicit choice (`meitou dye`) travels with it and overrides client defaults
   for everyone who sees it, including when PvP reveals hidden gear. The eye still controls whether the gear itself is visible.
   On servers, `--dye-all-gear <off|per-item|on>` (`dyeAllGear` in `meitou.server.json`, default `per-item`) overrides this setting for every
-  client (`WorldRules.DyeAllGear`, shown as "Overridden by host"), and `off` blocks enabling dye on `dont colorise` items server-side.
+  client (`WorldRules.DyeAllGear`, shown as "Overridden by host", to the host as "Set when hosting starts"), and `off` blocks enabling dye on
+  `dont colorise` items server-side.
   A config file from before 0.28.1 whose `fixColouriseAll` (the switch's earlier name, on by default) is on
   has the setting turned on when it is read (`UserConfig.MigrateDyeAllGear`, layout 9; #2690).
 
@@ -296,3 +308,13 @@ original's behaviour), or is to get one.
   navmesh counts it shut) stops the line of fire, the closing ray and bolts as a building does, an upright rectangle at its closed place
   (`GateLeaves`, `CombatSystem.ShotHit`): a crossbowman walks closer instead, a turret holds, a bolt lands on the leaf. Other doors and sight are
   unchanged. The server's value rules in multiplayer. Off keeps the original's shots.
+
+## Prosthetic unarmed damage bonus does nothing
+
+- **Original** (**Verified** in `docs/game/character-stats.md` "Limb replacements and robots" and `docs/game/combat.md` "Weapons and damage"): a
+  LIMB_REPLACEMENT's `unarmed damage bonus` (and `unarmed damage bonus 1`) is read into the limb item and shown on its tooltip as
+  `-Unarmed damage bonus`, but no unarmed combat formula reads it.
+- **Fix** (Fixes setting "Prosthetic unarmed damage bonus", `World.LimbUnarmedDamageFix`, on by default): `MedicalState.UnarmedDamageBonus` sums the
+  truncated int bonus across all fitted arm and leg prosthetics, and `DamageFormulas.Unarmed` adds it to the fist blow's total before clamping to 1,
+  splitting cut and blunt, and applying multipliers (used by combat hits, executions, door bashes and the HUD damage figure). Off leaves the bonus
+  unused, as in the game.

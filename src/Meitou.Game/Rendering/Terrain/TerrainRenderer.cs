@@ -445,6 +445,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     {
         _wetWorldEnabled = wetWorld || wanted;
         _puddlesWanted = wanted;
+        if (wetWorld && !wanted) _puddleHollow.Warm();
         var cells = new Vector4(_coarseSize - 1f, _coarseSize - 1f, _fine.Columns - 1f, _fine.Rows - 1f);
         var heights = new PuddleHollow.Heights(_coarseTexture, _fineTexture, CoarseRect, FineRect, cells, _fineBand, _fine, _heightsVersion);
         _puddleHollow.Update(eye, wanted, heights);
@@ -528,9 +529,20 @@ public sealed unsafe class TerrainRenderer : IDisposable
     public float HeightAt(float x, float z) => Snapshot().HeightAt(x, z);
 
     /// <summary>
-    /// The height sources as they are now, for a worker thread (render thread only: the fine window is swapped there).
+    /// The last answer of <see cref="Snapshot"/>.
     /// </summary>
-    internal HeightSnapshot Snapshot() => new(_coarse, _coarseSize, _fine, _fineBand, _heightsVersion);
+    HeightSnapshot _snapshot;
+
+    /// <summary>
+    /// The height sources as they are now, for a worker thread (render thread only: the fine window is swapped there). Kept until they change:
+    /// the ground is asked for tens of thousands of times a frame in a crowd.
+    /// </summary>
+    internal ref readonly HeightSnapshot Snapshot()
+    {
+        if (!_snapshot.Reads(_coarse, _fine, _heightsVersion)) _snapshot = new HeightSnapshot(_coarse, _coarseSize, _fine, _fineBand, _heightsVersion);
+
+        return ref _snapshot;
+    }
 
     /// <summary>
     /// The whole-world raw heights as they are drawn now (<see cref="PatchCoarse"/> replaces them).
@@ -746,6 +758,8 @@ public sealed unsafe class TerrainRenderer : IDisposable
         g.PublishUniform("uGroundReliefTune", () => new Vector4(
             GroundRelief.TargetSlope, GroundRelief.ScaleFollow, GroundRelief.MaxDepth / GroundRelief.ReferenceDepth,
             NormalFrame.Fix ? GroundRelief.TessDetail : -GroundRelief.TessDetail));
+        g.PublishUniform("uGroundCliff", () => new Vector4(
+            GroundRelief.CliffDisplaceDepth, GroundRelief.CliffDisplaceDistance, GroundRelief.CliffSlopeStart, GroundRelief.CliffScale));
     }
 
     #endregion
@@ -1221,14 +1235,8 @@ public sealed unsafe class TerrainRenderer : IDisposable
     {
         if (_lateNear is not { } near) return null;
 
-        int x0 = Math.Max((int)MathF.Floor((near.X + 1) * 0.5f * targets.Width) - 4, 0);
-        int y0 = Math.Max((int)MathF.Floor((near.Y + 1) * 0.5f * targets.Height) - 4, 0);
-        int x1 = Math.Min((int)MathF.Ceiling((near.Z + 1) * 0.5f * targets.Width) + 4, targets.Width);
-        int y1 = Math.Min((int)MathF.Ceiling((near.W + 1) * 0.5f * targets.Height) + 4, targets.Height);
-        if (x1 <= x0 || y1 <= y0) return null;
-        if (!_gpu.RenderTargetsBottomUp) (y0, y1) = (targets.Height - y1, targets.Height - y0);
-
-        return new PixelRect(x0, y0, (uint)(x1 - x0), (uint)(y1 - y0));
+        var rect = PixelRect.OfClip(near, targets.Width, targets.Height, _gpu.RenderTargetsBottomUp, pad: 4);
+        return rect.Width == 0 || rect.Height == 0 ? null : rect;
     }
 
     /// <summary>
@@ -1369,6 +1377,9 @@ public sealed unsafe class TerrainRenderer : IDisposable
             RecordPatches((resolve ? p.PatchPrepassResolveTess : p.PatchPrepassTess)!, "terrain relief prepass", mode, _reliefCount, _reliefDraws);
         if (_cutCount > 0)
             RecordPatches(resolve ? p.PatchPrepassResolveCut : p.PatchPrepassCut, "terrain prepass interior cut", mode, _cutCount, _cutDraws);
+        else
+            ResolvePatches(resolve ? p.PatchPrepassResolveCut : p.PatchPrepassCut, PatchState(_gpu.CurrentState(), mode), _gpu.CurrentTargets(),
+                "terrain prepass interior cut");
         if (_cutReliefCount > 0)
         {
             var cutRelief = (resolve ? p.PatchPrepassResolveCutTess : p.PatchPrepassCutTess)!;
@@ -1916,6 +1927,7 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// The layered material baked round the eye (docs/render-terrain.md "Material cache").
     /// </summary>
     readonly MaterialCache _materialCache;
+    (int X, int Z) _originSeen;
 
     /// <summary>
     /// The world rectangles whose drawn ground paint or biomes changed, taken from the textures for the material cache (reused).
@@ -1934,6 +1946,13 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// </summary>
     public void RecordMaterialCache(Vector3 eye, Vector3 focus, float fieldOfView, float aspect, int height)
     {
+        var maps = TerrainEditLayer.Shared.Maps;
+        if (_originSeen != (maps.OriginZoneX, maps.OriginZoneZ))
+        {
+            _originSeen = (maps.OriginZoneX, maps.OriginZoneZ);
+            _materialCache.OriginChanged();
+        }
+
         if (_textures?.TakePainted(_painted) == true)
         {
             foreach (var rect in _painted) _materialCache.GroundChanged(rect);
@@ -2784,6 +2803,11 @@ public sealed unsafe class TerrainRenderer : IDisposable
     /// The impostor bake of TERRAIN-mode rocks.
     /// </summary>
     readonly TerrainRockBake _rockBake;
+
+    /// <summary>
+    /// Compiles the TERRAIN-mode rock impostor bake pipeline for <paramref name="formats"/> ahead of the first bake (<see cref="TerrainRockBake.Warm"/>).
+    /// </summary>
+    internal void WarmRockBake(AttachmentFormats formats) => _rockBake.Warm(formats);
 
     /// <summary>
     /// The vertex layout and buffers of a rock's mesh part for the bake program (<see cref="TerrainRockBake.Vertices"/>).

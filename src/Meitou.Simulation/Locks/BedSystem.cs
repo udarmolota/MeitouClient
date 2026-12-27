@@ -410,8 +410,8 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
     {
         var table = world.Characters;
         var c = table.Cold(slot)!;
-        // A bed stowed in a carrier's closed space stands on no navmesh: the walk aims at the bed itself (docs/modding.md "Carriers").
-        bool stowed = world.Buildings.Find(bed.Building) is { Stowed: true };
+        // A bed stowed in a carrier's closed space or hibernated stands on no navmesh: the walk aims at the bed itself.
+        bool stowed = world.Buildings.Find(bed.Building) is { Stowed: true } or { Hibernated: true };
         var at = !stowed && world.Walkability.FloorNear(bed.Position.X, bed.Position.Z, bed.Position.Y, Settings.FloorSlack) is { } onFloor ? onFloor
                 : bed.Position;
         var flat = new Vector2(at.X, at.Z);
@@ -626,6 +626,9 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         if (world.Players.InnRentals.TenantOfSite(bed.Building) is >= 0 and var tenant)
             return faction == tenant ? 0 : -1;
 
+        if (bed.Site < 0 && world.Buildings.Find(bed.Building) is { } built)
+            return world.Players.MayUseSite(faction, built) ? 0 : -1;
+
         int owner = bed.Owner;
         if (owner < 0 || owner == faction || !bed.Indoors) return 0;
         if (owner < data.Factions.Count && data.FactionRecord(owner).NotReal) return 0;
@@ -655,6 +658,9 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
                 }
             }
         }
+
+        if (templateId is not null && bed.Site >= 0)
+            templateId = world.Fixtures.HostResidentOf(data, bed.Site, bed.Building, templateId);
 
         if (templateId is null || data.Db.Find(templateId) is not { } template || !template.GetBool("public beds")
                 && (record?.Designation ?? template.GetInt("building designation")) != BarDesignation)
@@ -698,7 +704,10 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
 
         return new BuildingDetail(instance, [], bed.Owner == viewerFaction)
         {
-            Bed = new(record.ShownName(), town, Cost(world, bed, viewerFaction), healing),
+            Bed = new(record.ShownName(), town, Cost(world, bed, viewerFaction), healing)
+            {
+                Users = FixtureRegistry.HeldCount(world.Characters, bed),
+            },
             CustomName = world.Fixtures.CustomNameOf(instance),
         };
     }
@@ -728,6 +737,9 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         }
 
         purse.Money -= cost;
+        if (cost > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Outflow,
+                Trading.EconomySource.BedRental, cost, purse.Index, -1));
         _paid[(bed.Id, purse.Index)] = world.GameHours;
         world.Post(purse, Loc.Tr("Paid c.{1} for bed rental.", cost));
         return true;
@@ -961,7 +973,7 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
                 && ((known.Long & Dialogue.MemoryTag.GrudgeLongMask) != 0 || (known.Short & Dialogue.MemoryTag.GrudgeShortMask) != 0)) return false;
         }
 
-        return !(world.SystemOf<Crime.CrimeSystem>()?.IsPoliceLike(world, c) == true && bc.Bounties?.AmountFor(c.Faction) > 0);
+        return !(world.SystemOf<Crime.CrimeSystem>()?.IsPoliceLike(world, c) == true && Crime.CrimeSystem.BountyWith(world, body, c.Faction) > 0);
     }
 
     /// <summary>

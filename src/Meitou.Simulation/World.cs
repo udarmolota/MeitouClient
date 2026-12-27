@@ -78,6 +78,22 @@ public interface IStateHashed
 public sealed record WorldSettings
 {
     /// <summary>
+    /// Initial decoration mask for a new session.
+    /// </summary>
+    public int ChristmasParts { get; init; }
+
+    /// <summary>
+    /// Horizontal Local chat reach published to listeners even when voice chat is disabled.
+    /// </summary>
+    public float ChatLocalRadius { get; init; } = Data.World.KenshiCamera.LeashRadius;
+
+    /// <summary>
+    /// Optional host calendar, read on the input thread so a running session crosses both midnight boundaries.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<int>? ChristmasSchedule { get; init; }
+
+    /// <summary>
     /// The world seed; with the entity and the purpose it keys every random roll.
     /// </summary>
     public ulong Seed { get; init; }
@@ -156,6 +172,16 @@ public readonly record struct SaidLine(string Owner, string Text, bool Player)
 public sealed partial class World : IDisposable
 {
     /// <summary>
+    /// The current session's seasonal decorations and mounted rider.
+    /// </summary>
+    internal ChristmasState Christmas { get; set; } = new();
+
+    /// <summary>
+    /// The admin sleigh's server-side flight plan.
+    /// </summary>
+    internal Movement.SleighFlight Sleigh { get; } = new();
+
+    /// <summary>
     /// The systems in tick order.
     /// </summary>
     readonly List<ITickSystem> _systems;
@@ -218,6 +244,20 @@ public sealed partial class World : IDisposable
     /// Pending server-wide announcements queued for multiplayer global chat delivery (<see cref="Announce"/>).
     /// </summary>
     readonly List<string> _announcements = [];
+
+    /// <summary>
+    /// Last real second sampled for server property and loose item maintenance.
+    /// </summary>
+    /// <summary>
+    /// Last real-time maintenance pass, in Unix seconds.
+    /// </summary>
+    long _lastMaintenance;
+
+    /// <summary>
+    /// Dedicated-server infrastructure maintenance state (<see cref="Construction.InfrastructureMaintenance"/>).
+    /// </summary>
+    readonly Construction.InfrastructureMaintenance _infrastructure = new();
+
     /// <summary>
     /// The animation system (null: none).
     /// </summary>
@@ -252,6 +292,7 @@ public sealed partial class World : IDisposable
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(walkability);
         Settings = settings;
+        Christmas = new ChristmasState { Parts = settings.ChristmasParts };
         SetTickSeconds(settings.TickSeconds);
         GameHours = settings.StartHours;
         Walkability = walkability;
@@ -272,17 +313,16 @@ public sealed partial class World : IDisposable
         PvpZone = settings.Server is { } server ? Factions.PvpZone.Resolve(server.PvpZone, Maps.Biomes) : null;
         _dialogues = this._systems.OfType<Dialogue.IDialogueSource>().FirstOrDefault();
         _ragdolls = this._systems.OfType<Ragdolls.IRagdollSource>().FirstOrDefault();
-        _hasGoalSources = this._systems.OfType<IGoalSource>().Any();
         _hookHolders =
         [
-            CombatHitObservers, CombatHitFilters, TradePriceFilters, TradeObservers, CombatSpeedFilters, ArmourFilters,
+            CombatHitObservers, CombatHitFilters, TradePriceFilters, StockFillFilters, TradeObservers, CombatSpeedFilters, ArmourFilters,
             CombatDefenceObservers, StorageHooks, ItemUseObservers, GoodsTakenObservers, TownSwitchObservers,
             RaidObservers, RelationObservers, DeathObservers, PlatoonObservers, OffscreenFightRules, ExperienceFilters,
             CrimeObservers, BountyPaymentObservers, NeedRateFilters, HealthObservers, StateObservers, DialogueChoiceObservers,
             RemovalVetoes, ItemCreatedObservers, CombatEngageFilters, BlowReactionFilters, CombatDefenceFilters, ArrangeFilters,
-            TargetScoreFilters, DitchItemFilters, BedFilters, InventoryAccessFilters, JobScoreFilters, PartMaxFilters,
-            GroundItemMoveObservers, ContainerSectionRules, ProductionHolds, TownBuildingObservers, SpawnCustomizers, IdleSeats,
-            CoalitionObservers, WarObservers, Furniture,
+            TargetScoreFilters, DitchItemFilters, BedFilters, BedRestFilters, InventoryAccessFilters, JobScoreFilters, PartMaxFilters,
+            GroundItemMoveObservers, ContainerSectionRules, ProductionHolds, TownBuildingObservers, SpawnCustomizers, SpawnObservers, IdleSeats,
+            CoalitionObservers, WarObservers, Furniture, Shelters, GoalSources,
         ];
         for (int k = 0; k < this._systems.Count; k++) RegisterHooks(this._systems[k], k);
         for (int k = 0; k < this._systems.Count; k++) RegisterTasks(this._systems[k], k);
@@ -387,6 +427,11 @@ public sealed partial class World : IDisposable
     /// The action log the host follows characters with (null: none): told of each tick boundary (<see cref="ActionLog.Observe"/>).
     /// </summary>
     public ActionLog? ActionLog { get; set; }
+
+    /// <summary>
+    /// Read-only economy observer attached by a dedicated server (null: none). Not saved, not hashed.
+    /// </summary>
+    internal Trading.IEconomyObserver? Economy { get; set; }
 
     /// <summary>
     /// The event lines for the game's log (fights, relations, crimes, deaths; <see cref="EventLog"/>): the host takes them between ticks.
@@ -702,6 +747,12 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool TalkOverStarterFix { get; set; } = true;
     /// <summary>
+    /// Player replies to robot-only lines are hidden when the talker is neither a robot nor fitted with a robot limb
+    /// (<see cref="Dialogue.DialogueSystem"/>; Fixes settings, Meitou, #1468); off, an organic talker whose squad includes a skeleton is offered
+    /// those replies, as the game does (docs/optional-fixes.md "Robot replies for organic talkers").
+    /// </summary>
+    public bool RobotReplyFix { get; set; } = true;
+    /// <summary>
     /// A freed character's thanks (event 13) cuts in over a line of its own still on show (<see cref="Dialogue.DialogueSystem"/>; Fixes settings,
     /// Meitou, #2060); off, the thanks is dropped while that line shows, as the game does, so a prisoner whose join is in its thanks (Cat in the
     /// Tower of the Dust King) stays where it was freed (docs/optional-fixes.md "Freed prisoners talked to just before stay silent").
@@ -738,6 +789,18 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool HungryRobotsEatFix { get; set; } = true;
     /// <summary>
+    /// A hungry character whose bag has no room for the food a store would hand over eats a bite from the store
+    /// (<see cref="Items.FeedSystem.EatFromStore"/>; Fixes settings, Meitou); off, the take needs room, as in the game, so a bag filled with
+    /// anything leaves the character idle and hungry (docs/optional-fixes.md "Full bags cannot eat from a food store").
+    /// </summary>
+    public bool FullBagStoreEatFix { get; set; } = true;
+    /// <summary>
+    /// Fitted prosthetics add their <c>unarmed damage bonus</c> (<see cref="Bodies.MedicalState.UnarmedDamageBonus"/>) to martial arts blows
+    /// (Fixes settings, Meitou); off, the bonus is shown on the tooltip but ignored, as in the game
+    /// (docs/optional-fixes.md "Prosthetic unarmed damage bonus does nothing").
+    /// </summary>
+    public bool LimbUnarmedDamageFix { get; set; } = true;
+    /// <summary>
     /// Multiplayer's Learn in place (the server's <c>--learn-in-place</c>, Meitou, off by default; docs/game/loot-recovery.md "Learn in place"): a blueprint or map item is read
     /// where it lies, for the reader's faction, and never moves (<see cref="Trading.BlueprintReading"/>); off, they are taken and read as in the game.
     /// </summary>
@@ -759,8 +822,8 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool PerPlayerVendorCats => Settings.Server?.PerPlayerVendorCats == true;
     /// <summary>
-    /// The server's boss respawn (<c>--boss-respawn</c>, Meitou, off by default; docs/simulation.md "Boss respawn"): a unique character dead or
-    /// imprisoned for this many game hours is made again (<see cref="Population.BossRespawn"/>); 0: never, as in the game.
+    /// The server's boss respawn (<c>--boss-respawn</c>, Meitou, off by default; docs/simulation.md "Boss respawn"): a unique character dead, imprisoned or
+    /// unconscious for this many game hours is made again (<see cref="Population.BossRespawn"/>); 0: never, as in the game.
     /// </summary>
     public float BossRespawnHours => Settings.Server?.BossRespawnHours ?? 0;
     /// <summary>
@@ -785,13 +848,26 @@ public sealed partial class World : IDisposable
     /// non-player town's depleted generic bar squads are replenished this many game hours after first found short
     /// (<see cref="Population.BarRecruitRespawn"/>); 0: never, as in the game.
     /// </summary>
-    public float BarRecruitRespawnHours => Settings.Server?.BarRecruitRespawnHours ?? 0;
+    public float BarRecruitRespawnHours => Settings.Server?.BarRecruitRespawnFor(Players.Mode) ?? 0;
+
+    /// <summary>
+    /// The server's bar recruit despawn (<c>--bar-recruit-despawn</c>, Meitou; docs/simulation.md "Bar recruit respawn"): unhired generic bar
+    /// recruits in living non-player towns despawn after this many game hours to free their slot (<see cref="Population.BarRecruitRespawn"/>);
+    /// 0: never, as in the game.
+    /// </summary>
+    public float BarRecruitDespawnHours => Settings.Server?.BarRecruitDespawnFor(Players.Mode) ?? 0;
     /// <summary>
     /// The server's NPC redress (<c>--npc-redress</c>, Meitou; docs/simulation.md "NPC redress"): an NPC whose worn gear a player took gets new
     /// gear of its record in the emptied slots this many game hours after a player last took from it or gave to it
     /// (<see cref="Population.NpcRedress"/>); 0: never, as in the game.
     /// </summary>
-    public float NpcRedressHours => Settings.Server?.NpcRedressHours ?? 0;
+    public float NpcRedressHours => Settings.Server?.NpcRedressFor(Players.Mode) ?? 0;
+    /// <summary>
+    /// The server's boss re-gear (<c>--boss-regear</c>, Meitou; docs/simulation.md "NPC redress"): a unique boss whose worn gear a player took
+    /// (all or part of it) gets new gear of its record in the emptied slots this many game hours later unless kidnapped
+    /// (<see cref="Population.NpcRedress"/>); 0: never, as in the game.
+    /// </summary>
+    public float BossRegearHours => Settings.Server?.BossRegearFor(Players.Mode) ?? 0;
     /// <summary>
     /// The notice a reclaim by eminent domain gives a house's holder, in game hours (<c>--reclaim-notice</c>, Meitou; docs/simulation.md "Eminent
     /// domain"): the server's, else <see cref="Construction.HouseReclaims.DefaultNoticeHours"/>.
@@ -810,11 +886,11 @@ public sealed partial class World : IDisposable
     public bool NoTakeovers => Settings.Server?.NoTakeovers == true;
 
     /// <summary>
-    /// The server's fixed NPC relations (Meitou, on by default on a server, <c>--npc-relations-change</c> turns it off; docs/simulation.md "Fixed
-    /// NPC relations"): no deed, witnessed crime or dialogue line changes the relation or the war of two factions no human plays
-    /// (<see cref="Factions.PlayerRelations"/>). Never in a single player's world.
+    /// The server's fixed NPC relations (Meitou, on by default on a Clans server, <c>--npc-relations-change</c> turns it off; docs/simulation.md
+    /// "Fixed NPC relations"): no deed, witnessed crime or dialogue line changes the relation or the war of two factions no human plays
+    /// (<see cref="Factions.PlayerRelations"/>). Never in a single player's world or Co-op.
     /// </summary>
-    public bool FixedNpcRelations => Settings.Server is { NpcRelationsChange: false };
+    public bool FixedNpcRelations => Settings.Server is { NpcRelationsChange: false } && Players.Mode == PlayerMode.FreeClans;
 
     /// <summary>
     /// Whether this character is a registered boss outside player control.
@@ -869,10 +945,10 @@ public sealed partial class World : IDisposable
     internal Trading.ICopyRegister[]? CopyRegisters { get; set; }
 
     /// <summary>
-    /// The server's house cap (Meitou, <c>--max-houses-per-town</c>; docs/simulation.md "House cap"): the most houses one human faction may own or
-    /// rent in one town (<see cref="Construction.HouseCap"/>); 0 without a server or a cap.
+    /// The server's house cap (Meitou, <c>--max-houses-per-town</c>, Clans only; docs/simulation.md "House cap"): the most houses one human faction
+    /// may own or rent in one town (<see cref="Construction.HouseCap"/>); 0 in single player, Co-op, or without a cap.
     /// </summary>
-    public int MaxHousesPerTown => Settings.Server?.MaxHousesPerTown ?? 0;
+    public int MaxHousesPerTown => Settings.Server is { } server && Players.Mode == PlayerMode.FreeClans ? server.MaxHousesPerTown : 0;
 
     /// <summary>
     /// The server's <see cref="ServerScaling.InteractionTime"/> (Meitou, <c>--interaction-time</c>): picking and cutting take this multiple of the
@@ -881,10 +957,12 @@ public sealed partial class World : IDisposable
     public float InteractionTime => Settings.Server?.InteractionTime ?? 1;
 
     /// <summary>
-    /// The server's <see cref="ServerScaling.BedrollHealRate"/> for a <paramref name="bedroll"/>, else its <see cref="ServerScaling.BedHealRate"/>
-    /// (Meitou, <c>--bedroll-heal-rate</c>, <c>--bed-heal-rate</c>): what a BF_BED's healing bonus is multiplied by; 1 without a server.
+    /// What a BF_BED's healing bonus is multiplied by for a <paramref name="bedroll"/> or a raised bed:
+    /// <see cref="Bodies.BodyOptions.BedrollHealRate"/> / <see cref="Bodies.BodyOptions.BedHealRate"/> (Advanced settings "Bedroll healing" /
+    /// "Bed healing"; 1 by default).
     /// </summary>
-    public float BedHealRate(bool bedroll) => (bedroll ? Settings.Server?.BedrollHealRate : Settings.Server?.BedHealRate) ?? 1;
+    public float BedHealRate(bool bedroll) =>
+        SystemOf<Bodies.BodySystem>()?.Options is { } bodies ? (bedroll ? bodies.BedrollHealRate : bodies.BedHealRate) : 1;
 
     /// <summary>
     /// The server's PvP zone (<see cref="ServerScaling.PvpZone"/>, Meitou, <c>--pvp-zone</c>; docs/simulation.md "PvP zone"); null without one.
@@ -941,8 +1019,8 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// A player's operator at a full mine, farm or machine whose output no storage takes carries it in its own inventory and works on until that is
     /// full (Advanced settings, Meitou, on by default there; <see cref="Production.ProductionSystem"/>'s unstored take); off, it stands idle at the
-    /// full machine, as the game does (#2428, docs/game/buildings-production.md "Hauling"). A world starts with the game's rule until the host sets
-    /// the switch from the settings.
+    /// full machine, as the game does (#2428, docs/game/buildings-production.md "Hauling"), and always at another faction's machine whose goods are
+    /// stolen when taken by hand. A world starts with the game's rule until the host sets the switch from the settings.
     /// </summary>
     public bool CarryUnstoredOutput { get; set; }
     /// <summary>
@@ -952,8 +1030,8 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool CopperDrills { get; set; } = true;
     /// <summary>
-    /// The build menu offers the stock town buildings Meitou adds (the swamp towns' buildings, the Metal Wallhouse and Warehouse, the Hive Commune
-    /// Hut and its pieces) once their research is done, and they can be placed (Advanced settings, off by default;
+    /// The build menu offers the stock town buildings Meitou adds (the swamp towns' buildings, the Lagoon houses, the Metal Wallhouse and Warehouse,
+    /// storage, lights, cages and tier V walls) once their research is done, and they can be placed (Advanced settings, off by default;
     /// <see cref="Construction.ResearchState.Offered(bool, bool)"/>); off, they are not offered, as in the game. Those already built stay
     /// (docs/game/buildings-production.md "Stock town buildings").
     /// </summary>
@@ -1029,6 +1107,10 @@ public sealed partial class World : IDisposable
     /// </summary>
     internal Trading.TradePriceFilters TradePriceFilters { get; } = new();
     /// <summary>
+    /// The systems changing stock fills (<see cref="Trading.IStockFillFilter"/>).
+    /// </summary>
+    internal Trading.StockFillFilters StockFillFilters { get; } = new();
+    /// <summary>
     /// The systems hearing of completed deals (<see cref="Trading.ITradeObserver"/>).
     /// </summary>
     internal Trading.TradeObservers TradeObservers { get; } = new();
@@ -1074,6 +1156,10 @@ public sealed partial class World : IDisposable
     /// The systems customizing fresh character spawns (<see cref="Population.ISpawnCustomizer"/>).
     /// </summary>
     internal Population.SpawnCustomizers SpawnCustomizers { get; } = new();
+    /// <summary>
+    /// The systems notified serially when fresh characters finish spawn assembly (<see cref="Population.ICharacterSpawnObserver"/>).
+    /// </summary>
+    internal Population.CharacterSpawnObservers SpawnObservers { get; } = new();
     /// <summary>
     /// The systems filtering experience gains (<see cref="Bodies.IExperienceFilter"/>).
     /// </summary>
@@ -1161,6 +1247,10 @@ public sealed partial class World : IDisposable
     /// </summary>
     internal Locks.BedFilters BedFilters { get; } = new();
     /// <summary>
+    /// The systems asked whether a player's animal stays in its bed (<see cref="Locks.IBedRestFilter"/>).
+    /// </summary>
+    internal Locks.BedRestFilters BedRestFilters { get; } = new();
+    /// <summary>
     /// The systems asked how the player's characters may handle another character's inventory (<see cref="Carrying.IInventoryAccessFilter"/>).
     /// </summary>
     internal Carrying.InventoryAccessFilters InventoryAccessFilters { get; } = new();
@@ -1201,9 +1291,9 @@ public sealed partial class World : IDisposable
     internal Player.SeatEyes SeatEyes { get; } = new();
 
     /// <summary>
-    /// Whether any system is a goal source (<see cref="IGoalSource"/>).
+    /// The systems that publish their work into the squads' goal list (<see cref="IGoalSource"/>).
     /// </summary>
-    readonly bool _hasGoalSources;
+    internal GoalSources GoalSources { get; } = new();
     /// <summary>
     /// The characters' places and light levels for the sight tests (docs/game/perception.md "Sight"), worked out each tick.
     /// </summary>
@@ -1611,6 +1701,12 @@ public sealed partial class World : IDisposable
     public int StepTicks(int slot) => _steps.Ticks(slot);
 
     /// <summary>
+    /// Whether no time passes for <paramref name="slot"/>: its zone is not loaded (<see cref="CharacterHot.Dormant"/>), or it is a sleeping squad's
+    /// member that gets no turn. A far character between two turns is not: its next step covers the time.
+    /// </summary>
+    internal bool StandsStill(int slot) => Characters.PreviousDormant[slot] != 0 || _steps.StandsStill(slot);
+
+    /// <summary>
     /// Dedicated host input, set between frames under sustained pressure. Player actions, direct interactions and combat keep the base clock.
     /// </summary>
     internal bool ReduceBackgroundWork { get; set; }
@@ -1871,8 +1967,9 @@ public sealed partial class World : IDisposable
     {
         var table = Characters;
         var prof = Profile.Enabled ? Profile : null;
-        prof?.Begin(_systems.Count);
+        prof?.Begin(_systems.Count, TickSeconds);
 
+        _pool.Warm = Settings.Server is not null && _pool.ThreadCount >= WarmFromThreads;
         ApplyHeldCommands();
         try
         {
@@ -1882,10 +1979,17 @@ public sealed partial class World : IDisposable
         finally
         {
             Offline.Restore(table);
+            _pool.Warm = false;
         }
 
         FinishTick(table, prof, publish, views);
     }
+
+    /// <summary>
+    /// The simulation threads from which a server's tick keeps one helper awake (<see cref="WorkerPool.Warm"/>): with fewer, its processor is worth
+    /// more to the rest of the process.
+    /// </summary>
+    const int WarmFromThreads = 5;
 
     /// <summary>
     /// Runs the simulation phases while suspended slots are excluded from targeting and scheduling.
@@ -1898,6 +2002,7 @@ public sealed partial class World : IDisposable
 
         // 1. Inputs (serial), then the code mods' modifiers caught up for characters made or changed since the last tick.
         RunInputs(table, prof);
+        if (Settings.Server is not null) MaintainServer();
         _modifiers?.Step();
         AfterPhase?.Invoke(this, "inputs");
 
@@ -1965,11 +2070,33 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
+    /// Real deadlines count pauses and downtime. Apply them after commands so ownership changes take effect first.
+    /// </summary>
+    void MaintainServer()
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (now == _lastMaintenance) return;
+
+        _lastMaintenance = now;
+        Players.RecordPresence(now);
+        GroundItems.Expire(now);
+        SystemOf<Construction.ConstructionSystem>()?.CheckExpiry(this, now);
+        _infrastructure.StepRealTime(this, now);
+        Players.Exchange.Maintain(this, now);
+    }
+
+    /// <summary>
     /// Phase 1: the due commands (the terrain and map patches first, so every system reads the ground they make), then each system's inputs.
     /// </summary>
     void RunInputs(CharacterTable table, TickProfile? prof)
     {
         table.Phase = TablePhase.Inputs;
+        if (Settings.ChristmasSchedule?.Invoke() is { } parts && Christmas.Parts != parts)
+        {
+            if ((parts & ChristmasState.Sleigh) == 0) Sleigh.Land(this);
+            Christmas = Christmas with { Parts = parts };
+        }
+
         var due = TakeDue();
         TakeTerrain(due);
         prof?.Lap(TickProfile.Inputs);
@@ -1983,6 +2110,8 @@ public sealed partial class World : IDisposable
 
             prof?.Lap(TickProfile.Inputs, k);
         }
+
+        if (Christmas.Rider.HasValue || Christmas.Passengers.Count > 0) Sleigh.Advance(this);
     }
 
     /// <summary>
@@ -2236,8 +2365,9 @@ public sealed partial class World : IDisposable
 
             TaskStart.CheckStarts(this);
             prof?.Part("task starts");
+            if (Settings.Server is not null && Beat(30, TickPhases.Infrastructure)) _infrastructure.StepGame(this);
             Claims.Now = Tick;
-            if (_hasGoalSources)
+            if (GoalSources.Active)
                 SquadGoals.Of(this);   // the duties running now refresh their entries; the ones past their 3 s go
         }
         finally
@@ -2683,6 +2813,9 @@ public sealed partial class World : IDisposable
 
         // only while an inn rental rate, link or lease exists
         ("inn rentals", static (World w, ref StateHasher h) => w.Players.InnRentals.Hash(ref h)),
+
+        // only once dedicated-server property upkeep has initialized or stored carries
+        ("property upkeep", static (World w, ref StateHasher h) => w.Players.Upkeep.Hash(ref h)),
 
         ("systems", static (World w, ref StateHasher h) => w.HashSystems(ref h)),
         ("hook faults", static (World w, ref StateHasher h) => w.HashHookFaults(ref h)),

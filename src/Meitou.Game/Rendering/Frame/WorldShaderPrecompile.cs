@@ -31,9 +31,9 @@ static class WorldShaderPrecompile
         CollectTerrain(world, render, native, tess);
         CollectSceneGeometry(gpu, world, native);
         CollectSkyAndClouds(world, compute, legacy);
-        if (gpu is GpuContext)
+        if (gpu is GpuContext ctx)
         {
-            CollectGiAndLighting(world, compute, legacy);
+            CollectGiAndLighting(ctx, world, compute, legacy);
             CollectPost(world, compute, legacy);
         }
 
@@ -52,6 +52,7 @@ static class WorldShaderPrecompile
         LeanLighting.ProbesIdle = LeanLighting.Enabled && probesIdle;
         LeanLighting.Active = LeanLighting.Enabled && probesIdle && world.Shadow is not { Enabled: true };
         LeanLighting.ShadowMeitou = LeanLighting.Enabled && world.Shadow is { Enabled: true } s ? s.Meitou : null;
+        LeanLighting.SimpleShadows = world.Shadow is { Enabled: true, Meitou: false, SimpleFilter: true };
         LeanLighting.NoWetWorld = LeanLighting.Enabled && world.Surfaces is not { WetWorld: true };
     }
 
@@ -108,6 +109,9 @@ static class WorldShaderPrecompile
                 native.Add((fvs, FoliageShaders.MeshFragmentNative(true, true, groundBlend: false, lighting)));
             }
 
+            if (LeanLighting.FilterMode is var filter && filter != LightingMode.Full)
+                native.Add((FoliageGrassShaders.GrassVertexGpu(), FoliageGrassShaders.GrassFragmentGpu(filter)));
+
             string ivs = ImpostorShaders.VertexNative();
             LightingMode impostorLighting = LeanLighting.ModeFor(usesWetWorld: false);
             native.Add((ivs, ImpostorShaders.FragmentNative(impostorLighting)));
@@ -121,14 +125,20 @@ static class WorldShaderPrecompile
             LightingMode charLighting = LeanLighting.ModeFor(usesWetWorld: false);
             string cvs = CharacterShaders.Vertex();
             bool lateDepth = gpu.Shaders.DiscardNeedsLateDepth;
-            AddCharacterFragment(native, cvs, charLighting, lateDepth, fb);
-            if (lateDepth) AddCharacterFragment(native, cvs, charLighting, lateDepth: false, fb);
+            AddCharacterFragment(native, cvs, charLighting, lateDepth, earlyDepth: false, fb);
+            if (CharacterPrepass.Enabled)
+            {
+                // What the main view draws after its prepass (CharacterRenderer.ColourProg).
+                AddCharacterFragment(native, cvs, charLighting, lateDepth: false, earlyDepth: !lateDepth, fb);
+                native.Add((cvs, CharacterShaders.PrepassFragment()));
+            }
 
             if (gpu is GpuContext)
             {
                 string rfs = GiResolveShaders.WithAlbedo(CharacterVisibilityShaders.ResolveFragment(charLighting), inShader: true);
                 if (fb) rfs = TextureFeedback.EnableShader(rfs, earlyDepth: false);
                 native.Add((CharacterVisibilityShaders.ResolveVertex(), rfs));
+                native.Add((CharacterVisibilityShaders.ResolveVertex(), CharacterVisibilityShaders.MotionFragment()));
             }
         }
     }
@@ -137,11 +147,11 @@ static class WorldShaderPrecompile
     /// Appends one world character colour fragment variant (and its feedback twin when <paramref name="feedback"/> is enabled) to
     /// <paramref name="native"/>.
     /// </summary>
-    static void AddCharacterFragment(List<(string, string)> native, string vertex, LightingMode lighting, bool lateDepth, bool feedback)
+    static void AddCharacterFragment(List<(string, string)> native, string vertex, LightingMode lighting, bool lateDepth, bool earlyDepth,
+        bool feedback)
     {
-        string fs = GiResolveShaders.WithAlbedo(LeanLighting.Define(CharacterShaders.Fragment(lateDepth, worldOnly: true), lighting), inShader: true);
-        native.Add((vertex, fs));
-        if (feedback) native.Add((vertex, TextureFeedback.EnableShader(fs, earlyDepth: false)));
+        native.Add((vertex, CharacterRenderer.ColourFragment(lighting, lateDepth, feedback: false, worldOnly: true, earlyDepth)));
+        if (feedback) native.Add((vertex, CharacterRenderer.ColourFragment(lighting, lateDepth, feedback: true, worldOnly: true, earlyDepth)));
     }
 
     /// <summary>
@@ -163,7 +173,7 @@ static class WorldShaderPrecompile
     /// <summary>
     /// Appends the active Vulkan ray-query GI, traced sun, penumbra, ground-side and lamp-shadow compute and resolve shaders.
     /// </summary>
-    static void CollectGiAndLighting(WorldGpu world, List<string> compute, List<(string, string)> legacy)
+    static void CollectGiAndLighting(GpuContext gpu, WorldGpu world, List<string> compute, List<(string, string)> legacy)
     {
         string vs = PostProcessShaders.Vertex;
         bool hasGi = world.Gi is not null;
@@ -172,6 +182,7 @@ static class WorldShaderPrecompile
         bool relocate = world.Probes?.Relocate == true;
         bool clouds = world.Probes?.CloudShadows == true;
         int rays = world.Probes?.Rays ?? GiProbes.DefaultRays;
+        bool subgroup32 = gpu.Device.HasWave32Subgroups;
 
         if (world.Probes is not null)
         {
@@ -183,7 +194,7 @@ static class WorldShaderPrecompile
             compute.Add(GiShaders.Reflect);
             compute.Add(CharacterLightShaders.SurfelList);
             compute.Add(CharacterLightShaders.SurfelWeights);
-            compute.Add(CharacterLightShaders.Gather);
+            compute.Add(CharacterLightShaders.GatherFor(subgroup32));
             compute.Add(CharacterLightShaders.Expand);
             compute.Add(CharacterLightShaders.Pixels);
             compute.Add(CharacterOcclusionPass.Trace);
@@ -196,7 +207,7 @@ static class WorldShaderPrecompile
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Evict, cap));
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Touch, cap));
             compute.Add(GiCacheShaders.Arguments);
-            compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds), cap));
+            compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds, subgroup32), cap));
             compute.Add(GiCacheShaders.ForCapacity(GiCacheShaders.Gather, cap));
         }
 
@@ -209,7 +220,8 @@ static class WorldShaderPrecompile
         if (GroundBandShaders.Enabled) compute.Add(GroundSidePass.Trace);
 
         // Traced sun, grass/character ray builders, penumbra filter and lamp shadows.
-        compute.Add(TracedSunShaders.Mask);
+        compute.Add(TracedSunShaders.Quarter);
+        compute.Add(TracedSunShaders.Fill);
         compute.Add(TracedSunVolume.Source);
         compute.Add(TracedGrass.Expand);
         compute.Add(TracedGrass.MarkSource);

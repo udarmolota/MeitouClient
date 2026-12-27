@@ -97,7 +97,7 @@ public sealed unsafe class AudioOutput : IDisposable
         _getString = (delegate* unmanaged[Cdecl]<Device*, int, byte*>)alc.GetProcAddress(null, "alcGetString");
         _enumerates = _getString != null && alc.IsExtensionPresent(null, "ALC_ENUMERATE_ALL_EXT");
         _wantedDevice = deviceName;
-        FollowDevice(atStart: true);
+        FollowDevice(List(), atStart: true);
 
         _source = al.GenSource();
         _buffers = al.GenBuffers(Blocks);
@@ -128,7 +128,7 @@ public sealed unsafe class AudioOutput : IDisposable
                 error = "no audio output device";
                 return null;
             }
-            var context = alc.CreateContext(device, null);
+            var context = CreateContext(alc, device);
             if (context == null || !alc.MakeContextCurrent(context))
             {
                 alc.CloseDevice(device);
@@ -143,6 +143,20 @@ public sealed unsafe class AudioOutput : IDisposable
             return null;
         }
     }
+
+    /// <summary>
+    /// A context on the device with <see cref="ContextAttributes"/>; null when OpenAL cannot make one.
+    /// </summary>
+    static Context* CreateContext(ALContext alc, Device* device)
+    {
+        fixed (int* attributes = ContextAttributes(alc, device)) return alc.CreateContext(device, attributes);
+    }
+
+    /// <summary>
+    /// The attributes the device's context is made with, and reopened with: <see cref="OpenAlBackend.FinishedMixAttributes"/>.
+    /// </summary>
+    static int[]? ContextAttributes(ALContext alc, Device* device) =>
+        OpenAlBackend.FinishedMixAttributes(alc.IsExtensionPresent(device, OpenAlBackend.HrtfExtension));
 
     /// <summary>
     /// The feeding thread: queues every buffer, starts the source, then every 5 ms refills the buffers OpenAL has played (restarting the source when
@@ -201,6 +215,7 @@ public sealed unsafe class AudioOutput : IDisposable
         if (!_running) return;
         _running = false;
         _thread.Join();
+        if (_listing is { } listing) Task.WaitAny(listing);
         _al.SourceStop(_source);
         _al.DeleteSource(_source);
         _al.DeleteBuffers(_buffers);
@@ -292,6 +307,17 @@ public sealed unsafe class AudioOutput : IDisposable
     /// </summary>
     string? _openedOn;
     /// <summary>
+    /// What the machine has: the outputs, the system default output (null when unknown) and the microphones.
+    /// </summary>
+    readonly record struct Listing(IReadOnlyList<string> Outputs, string? Default, IReadOnlyList<string> Inputs);
+
+    /// <summary>
+    /// The listing being made on a worker thread (<see cref="KeepConnected"/>); null between checks. One at a time: OpenAL keeps each list in one
+    /// place and overwrites it with the next.
+    /// </summary>
+    Task<Listing>? _listing;
+
+    /// <summary>
     /// The <see cref="Environment.TickCount64"/> of the next device check.
     /// </summary>
     long _nextReconnectCheck;
@@ -332,30 +358,46 @@ public sealed unsafe class AudioOutput : IDisposable
 
     /// <summary>
     /// A lost device stays silent forever in OpenAL, and a device that merely stops being the default (a powered-off speaker still listed) keeps
-    /// playing into nothing, so every <see cref="ReconnectCheckMs"/>, and at once after <see cref="UseDevice"/>, the device is checked.
+    /// playing into nothing, so every <see cref="ReconnectCheckMs"/>, and at once after <see cref="UseDevice"/>, the device is checked. A worker
+    /// lists the devices: Windows can take longer over it than the queued blocks last, and the sound broke off meanwhile (issue #3822).
     /// </summary>
     void KeepConnected()
     {
-        long now = Environment.TickCount64;
-        if (!_deviceRequested && now < _nextReconnectCheck) return;
+        if (_listing is null)
+        {
+            long now = Environment.TickCount64;
+            if (!_deviceRequested && now < _nextReconnectCheck) return;
 
-        _nextReconnectCheck = now + ReconnectCheckMs;
-        _deviceRequested = false;
-        FollowDevice(atStart: false);
+            _nextReconnectCheck = now + ReconnectCheckMs;
+            _deviceRequested = false;
+            _listing = Task.Run(List);
+        }
+        else if (_listing.IsCompleted)
+        {
+            var listed = _listing;
+            _listing = null;
+            if (listed.IsCompletedSuccessfully) FollowDevice(listed.Result, atStart: false);
+        }
     }
+
+    /// <summary>
+    /// Asks OpenAL for the outputs, the default and the microphones: tens of milliseconds, so not on the feeding thread.
+    /// </summary>
+    Listing List() => new(ListDevices(), ReadString(null, AlcDefaultAllDevicesSpecifier), AudioCapture.ListDevices(_alc));
 
     /// <summary>
     /// Moves the device (ALC_SOFT_reopen_device; the context, source and queue survive it) to the chosen output while it is listed, else to the
     /// system default: when it is lost, when that target differs from where it plays (a chosen output unplugged or back), or when the default it
-    /// follows has changed. <paramref name="atStart"/>: the first check, made before the feeding thread starts.
+    /// follows has changed, as <paramref name="listed"/> has them. <paramref name="atStart"/>: the first check, made before the
+    /// feeding thread starts.
     /// </summary>
-    void FollowDevice(bool atStart)
+    void FollowDevice(in Listing listed, bool atStart)
     {
-        _devices = ListDevices();
-        _inputDevices = AudioCapture.ListDevices(_alc);
+        _devices = listed.Outputs;
+        _inputDevices = listed.Inputs;
         string? wanted = _wantedDevice;
         string? target = wanted is not null && _devices.Contains(wanted) ? wanted : null;
-        string? defaultName = ReadString(null, AlcDefaultAllDevicesSpecifier);
+        string? defaultName = listed.Default;
         if (atStart) RecordOutput(null, defaultName);
 
         int connected = 1;
@@ -418,17 +460,20 @@ public sealed unsafe class AudioOutput : IDisposable
     }
 
     /// <summary>
-    /// Reopens the device on the output <paramref name="name"/>, null for the system default (<c>alcReopenDeviceSOFT</c>); false when the extension
-    /// is missing or the reopen fails (the device then stays where it was).
+    /// Reopens the device on the output <paramref name="name"/>, null for the system default (<c>alcReopenDeviceSOFT</c>), with
+    /// <see cref="ContextAttributes"/> again: without them the reopened device takes OpenAL Soft's own. False when the extension is missing or the
+    /// reopen fails (the device then stays where it was).
     /// </summary>
     bool Reopen(string? name)
     {
         var reopen = (delegate* unmanaged[Cdecl]<Device*, byte*, int*, byte>)_alc.GetProcAddress(_device, "alcReopenDeviceSOFT");
         if (reopen == null) return false;
-        if (name is null) return reopen(_device, null, null) != 0;
 
-        var utf8 = Encoding.UTF8.GetBytes(name + "\0");
-        fixed (byte* p = utf8) return reopen(_device, p, null) != 0;
+        // A null array pins as a null pointer: no name is the system default.
+        var utf8 = name is null ? null : Encoding.UTF8.GetBytes(name + "\0");
+        fixed (byte* p = utf8)
+        fixed (int* attributes = ContextAttributes(_alc, _device))
+            return reopen(_device, p, attributes) != 0;
     }
 
     #endregion

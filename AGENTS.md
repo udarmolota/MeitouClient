@@ -112,7 +112,7 @@ drop-in replacement that runs original content and mods unchanged.
   fragment shaders and verifies that compile-time specializations shrink SPIR-V.
 - macOS serves a window's events only from the main thread, the one that loads and draws, and shows the game as not responding after about
   2 s without them. Code that can hold that thread for over a second (a load step, a wait loop, a first-use build in the frame) follows
-  [The window on macOS](docs/metal-backend.md#the-window-on-macos); so does any change to how the Metal window is shown or goes full screen.
+  [The window on macOS](docs/metal-backend.md#the-window-on-macos); so does any change to how the game's window is shown or goes full screen.
 
 ## Graphics presets
 
@@ -163,10 +163,11 @@ drop-in replacement that runs original content and mods unchanged.
 
 ## Running the game
 
-- Agents run the game with `--no-gpu --low-end --texture-quality 4` and drive it through the control channel ([agent playtest](docs/agent-playtest.md),
+- Agents run the game with `--no-gpu --low-end --texture-quality 4` and drive it through the local TCP socket (`--control-port <port>`) ([agent playtest](docs/agent-playtest.md),
   [without a GPU](docs/launch-options.md#without-a-gpu)). `--headless` (drawn offscreen on the GPU) only when a picture is needed; windowed only
   when the user asks.
-- Don't use `meitou-tools probe`: to look into a save, load it in the game (`--no-gpu --load <save folder>`) and ask the control channel.
+- Drive original Kenshi through [KenshiHarness TCP](tools/KenshiHarness/README.md#tcp-control). Use the installed `kh.exe` for start, stop and local diagnostics.
+- Don't use `meitou-tools probe`: to look into a save, load it in the game (`--no-gpu --load <save folder>`) and query the TCP socket.
 
 ## Build
 

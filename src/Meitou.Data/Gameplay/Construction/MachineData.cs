@@ -160,6 +160,11 @@ public sealed record MachineData
     public IReadOnlyList<string> StorageLimit { get; init; } = [];
 
     /// <summary>
+    /// <c>inventory content name</c>: what a storage's window calls its contents ("Food Items"; empty: none given).
+    /// </summary>
+    public string ContentName { get; init; } = "";
+
+    /// <summary>
     /// <c>itemtype limit</c>: the record type the storage takes (fcs.def default ITEM).
     /// </summary>
     public FcsRecordType ItemTypeLimit { get; init; } = FcsRecordType.Item;
@@ -344,9 +349,46 @@ public sealed record MachineData
     public bool IsFuelGenerator => Function == GeneratorFunction && Inputs.Count > 0 && IsAutomatic;
 
     /// <summary>
+    /// A machine characters work by hand (87) that makes nothing: no farm and no <see cref="Output"/>, such as a mod's fire to sit at, bench, guard
+    /// post or treadmill (no base-game building is one, <b>Verified</b>, probe). The original asks for no product anywhere on the way
+    /// (<b>Verified</b>): not for the order (<see cref="OperatedOnClick"/>), nor in the states row 87 needs (73 <c>FUN_140598de0</c>, 63
+    /// <c>FUN_140296fb0</c>, false without an output), nor in <c>Task_OperateMachine</c>, whose update (<c>FUN_14035bc90</c>) plays the clip and
+    /// gives the XP whatever the work step makes, its start (<c>FUN_14035b430</c>) having set the hunger rate.
+    /// </summary>
+    public bool IsProductless { get; init; }
+
+    /// <summary>
+    /// A productless machine another faction's town lets a character work too (87): any of a production class, whose order (Building slot 131
+    /// <c>FUN_140546d90</c>) asks for neither owner nor inventory; a <c>UseableStuff</c> or light only without an inventory, since
+    /// <c>FUN_140299230</c> gives another faction's with one 26, its inventory (<b>Verified</b>, both and the classes' vtables).
+    /// </summary>
+    public bool IsProductlessInTown => IsProductless && (!HasInventory
+        || Function is MineFunction or RefineryFunction or GeneratorFunction or BatteryFunction or RainCollectorFunction);
+
+    /// <summary>
+    /// Whether the original's quick order on a complete building of this <c>function</c> is 87 or 152 (Building slot 131, <b>Verified</b>:
+    /// <c>FUN_140546d90</c> for the production classes, the last case of <c>FUN_140299230</c> for <c>UseableStuff</c>), leaving out the functions
+    /// with a use of their own here: research and crafting benches, seats and training dummies. The factory (<c>FUN_14057cc70</c>) makes a machine
+    /// of every function but 0 and 18.
+    /// </summary>
+    static bool OperatedOnClick(int function) => function is MineFunction or RefineryFunction or GeneratorFunction or BatteryFunction
+        or RainCollectorFunction or NaturalMineFunction or World.WorldLights.LightFunction or (>= 19 and <= 22) or (>= 28 and <= 30);
+
+    /// <summary>
     /// A building characters can operate (or, automatic, haul for).
     /// </summary>
-    public bool Operable => IsResearch || Farm is not null || IsProducer || IsCrafting || IsFuelGenerator;
+    public bool Operable => IsResearch || Farm is not null || IsProducer || IsCrafting || IsFuelGenerator || IsProductless;
+
+    /// <summary>
+    /// <see cref="Operable"/> where another faction's town owns the building: a productless one only by <see cref="IsProductlessInTown"/>.
+    /// </summary>
+    public bool OperableInTown => Operable && (!IsProductless || IsProductlessInTown);
+
+    /// <summary>
+    /// Whether the building has an inventory the Inventory or Loot row (26) opens: input sections, an output section, a storage grid or a crafting
+    /// bench's output (a wind generator, battery, light, turret or training dummy has none).
+    /// </summary>
+    public bool OpensInventory => Inputs.Count > 0 || Output is not null || HasInventory || IsCrafting;
 
     /// <summary>
     /// An automatic machine whose hauler fills its inputs and carries its output away (the 152 job and its 124 companion): a producer or a fuelled
@@ -377,6 +419,36 @@ public sealed record MachineData
     }
 
     /// <summary>
+    /// The field of <see cref="ContentName"/>.
+    /// </summary>
+    const string ContentNameField = "inventory content name";
+
+    /// <summary>
+    /// <see cref="StorageWindow(string, IReadOnlyList{string}, string, float, Func{string, string})"/> read from <paramref name="building"/> itself.
+    /// </summary>
+    public static (string? Heading, int Capacity) StorageWindow(GameDatabase db, GameRecord building) =>
+        StorageWindow(building.StringId, [.. Limits(db, building).Select(r => r.TargetStringId)], building.GetString(ContentNameField),
+            building.GetFloat("stackable bonus mult", 1), item => db.Find(item)?.ShownName() ?? item);
+
+    /// <summary>
+    /// The one way to say what a storage's window shows for the <paramref name="limits"/> on building <paramref name="record"/>
+    /// (<see cref="StorageLimit"/>), as <c>BuildingContainerInventoryLayout::setupSections</c> (<c>FUN_14014fc00</c>, <b>Verified</b>): no heading
+    /// and no capacity without a list; else the building's <paramref name="contentName"/> as heading, or without one the single item's name
+    /// (<paramref name="itemName"/> by record); and <c>Max Capacity</c> (<paramref name="stackBonusMult"/>) only when the list names exactly one
+    /// item, since the others fill a grid. Capacity 0: none shown.
+    /// </summary>
+    public static (string? Heading, int Capacity) StorageWindow(string record, IReadOnlyList<string> limits, string contentName, float stackBonusMult,
+        Func<string, string> itemName)
+    {
+        if (limits.Count == 0) return (null, 0);
+
+        string? heading = contentName.Length > 0 ? ShownText.Record(record, contentName, ContentNameField)
+            : limits.Count == 1 ? itemName(limits[0])
+            : null;
+        return (heading, limits.Count == 1 ? Math.Max(1, (int)stackBonusMult) : 0);
+    }
+
+    /// <summary>
     /// The building's <c>limit inventory</c> list where the original reads it: only a function 2 BF_RESOURCE_STORAGE building is a
     /// <c>StorageBuilding</c>, whose constructor (<c>FUN_1402a30d0</c>) reads the list (the factory <c>FUN_14057cc70</c>, <b>Verified</b>). Any other
     /// building's inventory (<c>FUN_140554530</c>) is its <c>storage size</c> with no list, so the Wooden Barrel (function 13, list: Cactus Rum)
@@ -385,7 +457,9 @@ public sealed record MachineData
     public static IReadOnlyList<GameReference> Limits(GameDatabase db, GameRecord building)
     {
         var function = building.GetReferences("functionality") is [var link, ..] ? db.Find(link.TargetStringId) : null;
-        return function?.GetInt("function", -1) == ResourceStorageFunction ? building.GetReferences("limit inventory") : [];
+        if (function?.GetInt("function", -1) != ResourceStorageFunction) return [];
+
+        return [.. building.GetReferences("limit inventory").Where(r => db.Find(r.TargetStringId) is not null)];
     }
 
     /// <summary>
@@ -465,6 +539,7 @@ public sealed record MachineData
             StorageWidth = storageWidth,
             StorageHeight = storageHeight,
             StorageLimit = [.. limits.Select(r => r.TargetStringId)],
+            ContentName = building.GetString(ContentNameField),
             ItemTypeLimit = (FcsRecordType)building.GetInt("itemtype limit", (int)FcsRecordType.Item),
             StackBonusMult = building.GetFloat("stackable bonus mult", 1),
             PowerOutput = building.GetInt("power output"),
@@ -474,6 +549,10 @@ public sealed record MachineData
             Unattended = rawOperators == 0
                 || function is not null && building.GetInt("max operators", -1) < 0 && function.GetInt("max operators", -1) < 0,
             IsWind = wind,
+            // A wall or a wall gate is no machine whatever its functionality (the factory FUN_14057cc70 tests them first). A functionality without
+            // the max operators field reads 0, automatic (Verified, the map read FUN_14006cf30 adds a missing key as 0).
+            IsProductless = output is null && farm is null && OperatedOnClick(fn) && RawMaxOperators(building, function, missing: 0) != 0
+                && !building.GetBool("links together") && !building.GetBool("is wall gate"),
             OutputRate = building.GetFloat("output rate", 1),
             OutputValue = building.GetFloat("output rate", 1) * (function?.GetFloat("production mult", 1) ?? 1)
                 / (rawOperators > 1 ? rawOperators : 1),

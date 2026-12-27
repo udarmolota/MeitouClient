@@ -40,6 +40,7 @@ static class SettingHints
         "Upscaler sharpness" => "Sharpen the image after resolution reconstruction.",
         "DLSS preset" => "The DLSS model. Default picks by render scale; L and M ghost less than K and cost more.",
         "FSR version" => "Which FSR runs. Auto picks FSR 4 on AMD graphics cards that run it, else FSR 3.1.",
+        "FSR 4 variant" => "Which FSR 4.1.2 network runs. Auto lets the library choose; forcing a network only works with the fsr4up-vk library on Linux.",
         "Object draw distance" => "Maximum distance at which objects remain visible.",
         "Character draw distance" => "How far away characters are drawn (the game's NPC View Range).",
         "Landmark distance" => "Keep large wrecks, towers and landmarks visible farther away.",
@@ -176,6 +177,7 @@ static class SettingHints
         "Rock smoothing (tessellation)" => "Round off the flat facets of rocks and cliffs up close.",
         WorldFrame.SimpleTerrainSwitch => "Faster ground for weak graphics: one biome and two texture layers a pixel, no bump detail. "
             + "Blends between biomes show harder edges.",
+        WorldFrame.SimpleShadowsSwitch => "Faster shadows for weak graphics: 4 samples a pixel instead of 12. Edges are smooth instead of grainy.",
         "Character levels" => "Use generated simpler meshes for distant characters.",
         "Item icons" => "Draw inventory item icons supersampled, without jagged edges.",
         "Blood cells" => "Draw blood on every terrain cell within decal range, not only the 8 nearest.",
@@ -196,6 +198,8 @@ static class SettingHints
         WorldFrame.MaterialPolishSwitch => "Armour plates shine as bare metal wherever they have any gloss. Off: dull, painted or rusty plate "
             + "stays dull. An armour a mod gives its own metalness keeps it.",
         WorldFrame.MaterialBeadsSwitch => "Drops of water stand on wet skin, leather and metal, in the rain and after a swim.",
+        WorldFrame.HairFittingSwitch =>
+            "Fit hair procedurally under open hats, crowns and hoods instead of hiding it completely; full helmets still hide hair.",
         WorldFrame.WetWorldSwitch => "Rain shows on the world: water runs down walls, drops stand on metal and stone, puddles gather on the ground. "
             + "Off: as the original.",
         WorldFrame.TracedGrassSwitch => "Grass casts ray-traced shadows on the ground: the larger part of the traced shadows' cost in grassland.",
@@ -252,6 +256,7 @@ static class SettingHints
         InputAction.ToggleStats => "Show or hide frame statistics.",
         InputAction.CycleProfiler => "Cycle GPU, CPU and hidden profiler views.",
         InputAction.QuickSave => "Save the game to the quicksave slot.",
+        InputAction.SaveToCurrent => "Saves over the save you are playing, or into the quick save slot if it has none of its own.",
         InputAction.QuickLoad => "Load the game from the quicksave slot.",
         InputAction.FloorUp => "View the next higher building floor.",
         InputAction.FloorDown => "View the next lower building floor.",
@@ -296,13 +301,16 @@ static class SettingHints
         InputAction.PutDown => "The selected carriers put their bodies down.",
         InputAction.RotateItem => "Turns the inventory item on the mouse, or the one under the pointer, a quarter (needs Item rotation on the "
             + "Advanced page).",
+        InputAction.EditHud => "Open or close the HUD layout editor.",
         InputAction.TogglePhotoMode => "Photo mode: the simulation pauses, the interface hides, and a free camera with a lens, roll, exposure, "
             + "time of day and composition guides takes pictures.",
         InputAction.OpenChat => "On a server: start typing a chat message (Enter sends it, Tab changes the channel, Esc cancels).",
+        InputAction.ToggleChat => "On a server: show or hide the chat panel.",
         InputAction.TogglePlayers => "On a server: open or close the players window.",
         InputAction.AttackMove => "Hold and right click the ground: the selected characters walk there and attack the nearest enemy to that spot.",
         InputAction.PushToTalk => "On a server: hold to talk on proximity voice chat (Push to talk mode).",
         InputAction.ToggleVoiceMute => "On a server: mute or unmute your microphone for proximity voice chat.",
+        InputAction.ToggleConsole => "Open or close the developer console (Delete or Backspace unbinds it).",
         _ => $"Choose the control for {SettingsMenu.ActionLabel(action).ToLowerInvariant()}.",
     };
 }

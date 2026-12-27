@@ -705,7 +705,7 @@ sealed class GameSaves(GameHost host)
         }
         ReadingFolder = folder;
         var settings = host.Player.AdvancedOptions.NewGameOptions;
-        var data = host.PopData!;
+        var data = host.LevelEditorHost.ForNextWorld(host.PopData!, save: null);
         Task<SaveGame>? read = null;
         PreparedSystems? prepared = null;
         NavRollback? rollback = null;
@@ -717,7 +717,7 @@ sealed class GameSaves(GameHost host)
                 var save = SaveGame.Load(SaveFolder.Open(folder), ReadArrivalHour);
                 // A save older than 0.90.0 imports without the reset, buildings, research and dead-NPC ticks (the window's rule).
                 options = SaveImport.AllowedFor(options, save.Camera.Version);
-                var game = SaveImport.Filter(save, options, data, host.TownPlacements, host.SaveLevels);
+                var game = SaveImport.Filter(save, options, data, [.. data.Placements], host.SaveLevels);
                 if (!host.GameOptions.Server) settings.Write(game.Camera);
                 return game;
             })),
@@ -743,7 +743,7 @@ sealed class GameSaves(GameHost host)
                     {
                         Appearances = data.Appearances,
                         ResetRelations = (options & ImportOptions.Relations) == 0,
-                        Placements = host.TownPlacements,
+                        Placements = [.. data.Placements],
                         Levels = host.SaveLevels,
                     },
                     prepared,
@@ -803,7 +803,7 @@ sealed class GameSaves(GameHost host)
             throw new SceneTransitions.SceneLoadFailed($"Load failed: {read.Exception?.GetBaseException().Message ?? "cancelled"}");
         }
         var nextDifficulty = NewGameSettings.Read(read.Result.Camera);
-        var nextData = nextDifficulty.Apply(host.PopData!, Gameplay.Dismemberment);
+        var nextData = nextDifficulty.Apply(host.LevelEditorHost.ForNextWorld(host.PopData!, read.Result), Gameplay.Dismemberment);
         try
         {
             return new(BuildSystems(interactive, nextData, nextDifficulty), nextData, nextDifficulty);
@@ -819,7 +819,7 @@ sealed class GameSaves(GameHost host)
     /// A plain load's options: the data's looks, and the town placements and levels a town the save lacks takes a fresh state from.
     /// </summary>
     SaveLoadOptions DefaultLoadOptions(PopulationData data) =>
-        new() { Appearances = data.Appearances, Placements = host.TownPlacements, Levels = host.SaveLevels };
+        new() { Appearances = data.Appearances, Placements = [.. data.Placements], Levels = host.SaveLevels };
 
     /// <summary>
     /// The full path of the folder a load reads (<see cref="ReadingFolder"/>) for <see cref="World.Start"/>; null when none is known.
@@ -883,10 +883,13 @@ sealed class GameSaves(GameHost host)
         host.Modding.NoticeModChanges(read.Result);
         if (Rendering.Display.SoftwareRendererNotice.Text is { } software) host.Player.Notice(software, true);
         host.LevelEditorHost.PendingLevelEdits = read.Result.LevelEdits;   // replayed once the host has met the new world (UpdateBuildings)
+        host.LevelEditorHost.PendingEditorFiles = read.Result.LevelEditorFiles;
         var world = host.LocalSession.World;
         host.BloodDecals.BloodForNewWorld(read.Result.Decals);
         host.BloodDecals.ReadWeaponBlood(read.Result);
         host.Session.Clock.SetTime(loaded!.Clock.Day, loaded.Clock.HourOfDay);
+        // KenshiLua's load event follows PlayerInterface::loadFromSerialise, which loadGame alone calls: not a new game, not an import.
+        if (start == WorldStartKind.Load) host.Modding.RestoreLuaData(world, read.Result);
 
         if (host.ActiveWeather is { } weather) StartWeather(weather, read.Result, loaded.Clock);
 
@@ -954,12 +957,17 @@ sealed class GameSaves(GameHost host)
     }
 
     /// <summary>
-    /// A save loaded from the menus starts paused with <see cref="UserConfig.PauseOnLoad"/> (a player pause: the speed buttons resume it). A server's
-    /// world does not: its clock is the connected players' (<see cref="ServerClockPolicy"/>), and the players' seats are made by ticks.
+    /// A save loaded from the menus, <c>--load</c> or <c>--continue</c> starts paused with <see cref="UserConfig.PauseOnLoad"/> (a player pause:
+    /// the speed buttons resume it). A server's world does not (its clock is the connected players', <see cref="ServerClockPolicy"/>), nor do
+    /// automated benchmark, sweep or screenshot runs.
     /// </summary>
-    void PauseAfterLoad()
+    internal void PauseAfterLoad()
     {
-        if (host.Config.PauseOnLoad && !host.GameOptions.Server) host.Session.Simulation.Pause();
+        if (!host.Config.PauseOnLoad || host.GameOptions.Server) return;
+        if (host.GameOptions.Benchmark is not null || host.GameOptions.PlayBench is not null || host.GameOptions.Sweep is not null) return;
+        if (host.WorldOptions.Screenshot is not null) return;
+
+        host.Session.Simulation.Pause();
     }
 
     /// <summary>
@@ -1273,7 +1281,12 @@ sealed class GameSaves(GameHost host)
             },
             Ai = new Simulation.Ai.AiSettings { TownAttacks = Gameplay.TownAttacks },
             Captives = new Simulation.Kidnap.CaptiveSettings { SpareOwnFaction = host.Config.CagesSpareOwn },
-            Arrest = new Simulation.Crime.ArrestSettings { LiftFix = host.Config.FixArrestLifts, LostFix = host.Config.FixArrestChases },
+            Arrest = new Simulation.Crime.ArrestSettings
+            {
+                LiftFix = host.Config.FixArrestLifts,
+                LostFix = host.Config.FixArrestChases,
+                ReleaseOutsideFix = host.Config.FixJailExit
+            },
             Construction = new Simulation.Construction.ConstructionSettings { BuildingSpeed = (settings ?? Difficulty)[5], EdgeGap = SiteEdgeGap },
             Production = new Simulation.Production.ProductionSettings { ProductionOption = (settings ?? Difficulty)[3],
                 ResearchOption = (settings ?? Difficulty)[4], EdgeGap = SiteEdgeGap, UnloadedProduction = host.Config.UnloadedProduction },
@@ -1281,7 +1294,7 @@ sealed class GameSaves(GameHost host)
             SynchronousPaths = !interactive || host.Duel.IsDuel,
             // The duel prints what its measured lap holds (MeasureLap).
             Combat = new Simulation.Combat.CombatOptions { SelfApproach = false, TickMedical = false, RecordLog = host.Duel.IsDuel,
-                AttackSlots = host.Config.AttackSlotsOption, StuckLimit = Gameplay.HarpoonLimit, LateDefences = host.Config.LateDefences,
+                AttackSlots = host.Config.AttackSlotsOption, StuckLimit = Gameplay.HarpoonLimit,
                 GunnerFacesBarrel = host.Config.FixGunnerFacing, PunchReachFix = host.Config.FixPunchReach,
                 AnimalMovesFix = host.Config.FixAnimalMoves, TurretAssault = host.Config.FixTurretAssault,
                 IndoorTargetsNeedSight = host.Config.FixIndoorShots, GatesStopShots = host.Config.FixGateShots,

@@ -123,7 +123,13 @@ internal sealed class TalkViews
 
         if (world.HasDialogue)
         {
-            AddNearbyCircles(world, viewer, pointed, highlight, viewCentre, leads, cache, version, money, facts);
+            var nearby = cache.KeptNearby(world, viewer.Seat, viewCentre, highlight)
+                ?? GatherNearby(world, viewer, highlight, viewCentre, leads, cache, version, money);
+            foreach (var fact in nearby)
+            {
+                if (fact.Character != pointed && fact.Character != viewer.Inspected) facts.Add(fact);
+            }
+
             cache.Prune(world.Tick);
         }
 
@@ -139,7 +145,7 @@ internal sealed class TalkViews
     /// </summary>
     static void AddFreshFact(World world, CharacterId shown, LeadCandidate[] leads, TalkCache cache, int version, long money, List<TalkFact> facts)
     {
-        if (shown.IsNone || facts.Exists(f => f.Character == shown)) return;
+        if (shown.IsNone || Has(facts, shown)) return;
         if (!world.Characters.TryResolveNext(shown, out int slot) || world.Characters.Cold(slot) is not { IsPlayer: false } cold) return;
 
         var at = world.DrawnPositionOf(slot);
@@ -164,10 +170,23 @@ internal sealed class TalkViews
     }
 
     /// <summary>
+    /// The facts of the talkable NPCs round the seat's view and highlight (<see cref="AddNearbyCircles"/>), kept for a server's next publishes.
+    /// </summary>
+    static List<TalkFact> GatherNearby(World world, Player.PlayerState viewer, Vector3? highlight, Vector3? viewCentre, LeadCandidate[] leads,
+        TalkCache cache, int version, long money)
+    {
+        var facts = new List<TalkFact>(8);
+        AddNearbyCircles(world, viewer, highlight, viewCentre, leads, cache, version, money, facts);
+        cache.KeepNearby(world.Tick, viewCentre, highlight, facts);
+
+        return facts;
+    }
+
+    /// <summary>
     /// Scans the seat's view and highlight circles for nearby talkable NPCs, merging them when their centres match so each slot is checked once.
     /// </summary>
-    static void AddNearbyCircles(World world, Player.PlayerState viewer, CharacterId pointed, Vector3? highlight, Vector3? viewCentre,
-        LeadCandidate[] leads, TalkCache cache, int version, long money, List<TalkFact> facts)
+    static void AddNearbyCircles(World world, Player.PlayerState viewer, Vector3? highlight, Vector3? viewCentre, LeadCandidate[] leads,
+        TalkCache cache, int version, long money, List<TalkFact> facts)
     {
         float hoverReach = HoverReachOf(world, viewer);
 
@@ -175,41 +194,35 @@ internal sealed class TalkViews
         {
             if (Vector3.DistanceSquared(hl, vc) <= 1f)
             {
-                AddNearby(world, viewer.Inspected, pointed, hl, MathF.Max(hoverReach, viewer.HighlightReach), leads, cache, version, money, facts,
-                    checkDuplicates: false);
+                AddNearby(world, hl, MathF.Max(hoverReach, viewer.HighlightReach), leads, cache, version, money, facts, checkDuplicates: false);
                 return;
             }
 
-            AddNearby(world, viewer.Inspected, pointed, hl, viewer.HighlightReach, leads, cache, version, money, facts, checkDuplicates: false);
-            AddNearby(world, viewer.Inspected, pointed, vc, hoverReach, leads, cache, version, money, facts, checkDuplicates: true);
+            AddNearby(world, hl, viewer.HighlightReach, leads, cache, version, money, facts, checkDuplicates: false);
+            AddNearby(world, vc, hoverReach, leads, cache, version, money, facts, checkDuplicates: true);
             return;
         }
 
         if (highlight is { } onlyHighlight)
-            AddNearby(world, viewer.Inspected, pointed, onlyHighlight, viewer.HighlightReach, leads, cache, version, money, facts, false);
+            AddNearby(world, onlyHighlight, viewer.HighlightReach, leads, cache, version, money, facts, checkDuplicates: false);
         else if (viewCentre is { } onlyView)
-            AddNearby(world, viewer.Inspected, pointed, onlyView, hoverReach, leads, cache, version, money, facts, false);
+            AddNearby(world, onlyView, hoverReach, leads, cache, version, money, facts, checkDuplicates: false);
     }
 
     /// <summary>
     /// Pre-populates <see cref="TalkFact.CanTalk"/> for every awake, standing NPC within <paramref name="radius"/> of <paramref name="centre"/>,
     /// using <paramref name="cache"/> so steady scenes run almost no dialogue dry-runs. Only talkable NPCs are added to <paramref name="facts"/>.
     /// </summary>
-    static void AddNearby(World world, CharacterId inspected, CharacterId pointed, Vector3 centre, float radius, LeadCandidate[] leads,
-        TalkCache cache, int version, long money, List<TalkFact> facts, bool checkDuplicates)
+    static void AddNearby(World world, Vector3 centre, float radius, LeadCandidate[] leads, TalkCache cache, int version, long money,
+        List<TalkFact> facts, bool checkDuplicates)
     {
         var table = world.Characters;
-        var state = table.Previous;
+        bool server = world.Settings.Server is not null;
         float reach = radius * radius;
         long tick = world.Tick;
 
-        // DrawnPositionOf adjusts only height. Reject distant slots before touching the NPC's cold state or sampling the water bed.
-        for (int slot = 0; slot < table.HighWater; slot++)
+        foreach (int slot in LivingAround(world, centre, radius))
         {
-            if (!state[slot].Alive) continue;
-
-            var at = state[slot].Position;
-            if (MathF.Abs(at.X - centre.X) > radius || MathF.Abs(at.Z - centre.Z) > radius) continue;
             if (table.Cold(slot) is not { IsPlayer: false } cold) continue;
             if (cold.Medical is { Incapacitated: true } || Carrying.CarrySystem.Asleep(table, slot)) continue;
 
@@ -217,11 +230,10 @@ internal sealed class TalkViews
             if (Vector3.DistanceSquared(drawn, centre) > reach) continue;
 
             var id = table.IdOf(slot);
-            if (id == pointed || id == inspected) continue;
-            if (checkDuplicates && facts.Exists(f => f.Character == id)) continue;
+            if (checkDuplicates && Has(facts, id)) continue;
 
             var lead = leads[Nearest(drawn, leads, customerOnly: false)];
-            if (!cache.TryGet(id, lead.Id, version, money, lead.Carrying, tick, out bool canTalk))
+            if (!cache.TryGet(id, lead.Id, version, money, lead.Carrying, tick, server, out bool canTalk))
             {
                 canTalk = world.MayTalk(slot) && world.CanTalk(id, lead.Id);
                 cache.Store(id, slot, lead.Id, canTalk, version, money, lead.Carrying, tick);
@@ -229,6 +241,60 @@ internal sealed class TalkViews
 
             if (canTalk) facts.Add(new TalkFact(id, true, lead.CanBeCustomer, false));
         }
+    }
+
+    /// <summary>
+    /// This thread's list behind <see cref="LivingAround"/>.
+    /// </summary>
+    [ThreadStatic]
+    static List<int>? s_around;
+
+    /// <summary>
+    /// The slots of the living characters of the last tick in the square of <paramref name="radius"/> round <paramref name="centre"/>, ascending: a
+    /// quick look before the NPC's cold state is touched or the water bed sampled (<see cref="World.DrawnPositionOf"/> adjusts only the height).
+    /// Holds until the thread's next call.
+    /// </summary>
+    static List<int> LivingAround(World world, Vector3 centre, float radius)
+    {
+        var around = s_around ??= [];
+        around.Clear();
+        if (world.SeatGrid is { } grid)
+        {
+            grid.Query(centre.X, centre.Z, radius, ref around, static (int slot, ref List<int> into) => into.Add(slot));
+            around.Sort();
+        }
+        else
+        {
+            for (int slot = 0; slot < world.Characters.HighWater; slot++) around.Add(slot);
+        }
+
+        var state = world.Characters.Previous;
+        int kept = 0;
+        for (int i = 0; i < around.Count; i++)
+        {
+            int slot = around[i];
+            if (!state[slot].Alive) continue;
+
+            var at = state[slot].Position;
+            if (MathF.Abs(at.X - centre.X) <= radius && MathF.Abs(at.Z - centre.Z) <= radius) around[kept++] = slot;
+        }
+
+        around.RemoveRange(kept, around.Count - kept);
+        return around;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="facts"/> has one about <paramref name="character"/>. A loop and not a lambda: a lambda capturing a local of
+    /// <see cref="AddNearby"/>'s loop allocates for every slot of the table, whether it runs or not (77 MB/s on a server with 44 players).
+    /// </summary>
+    static bool Has(List<TalkFact> facts, CharacterId character)
+    {
+        foreach (var fact in facts)
+        {
+            if (fact.Character == character) return true;
+        }
+
+        return false;
     }
 
     /// <summary>

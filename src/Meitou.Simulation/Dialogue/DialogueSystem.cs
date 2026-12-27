@@ -143,6 +143,11 @@ public interface IDialogueSource
     /// The character trading window open for <paramref name="seat"/> (seat 0's only by default).
     /// </summary>
     CharacterTradeView? PublishCharacterTrade(PlayerSeat seat) => seat.Id == 0 ? PublishCharacterTrade() : null;
+
+    /// <summary>
+    /// The last camera cut to an announcing character for <paramref name="faction"/> (the first faction's only by default).
+    /// </summary>
+    CameraCut? PublishCut(PlayerFaction faction) => faction.Ordinal == 0 ? PublishCut() : null;
 }
 
 /// <summary>
@@ -247,6 +252,16 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     internal int TalkVersion => _talkVersion;
 
     /// <summary>
+    /// Last observed <see cref="SquadRegistry.Removals"/> for pruning gone squads.
+    /// </summary>
+    int _prunedSquadRemovals = -1;
+
+    /// <summary>
+    /// Last observed <see cref="CharacterTable.Removals"/> for pruning gone characters.
+    /// </summary>
+    long _prunedCharRemovals = -1;
+
+    /// <summary>
     /// The NPCs on order 102, walking up to a player character to talk (<c>DA_TALK_TO_LEADER</c>).
     /// </summary>
     readonly ApproachQueue _npcApproaches;
@@ -266,6 +281,13 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     /// non-trader NPC is in the window of one seat at a time (<see cref="Start"/>).
     /// </summary>
     readonly SortedDictionary<int, Conversation> _opens = [];
+
+    /// <summary>
+    /// The conversations of <see cref="_opens"/> in its order, made again when it changes (<see cref="OpensChanged"/>): the sight pass asks for one
+    /// of them per looker, and a walk of the sorted map allocates.
+    /// </summary>
+    Conversation[] _openList = [];
+
     /// <summary>
     /// The view of seat 0's open conversation published with the snapshot.
     /// </summary>
@@ -392,6 +414,12 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         /// The seat whose window shows the conversation (<see cref="PlayerSeat.Id"/>); 0 for a bubble, which has no window.
         /// </summary>
         public int Seat { get; init; }
+
+        /// <summary>
+        /// The human faction the conversation is meant for while <see cref="Player"/> names nobody of one: a campaign's target faction for its
+        /// announcement; null: not known, any player's.
+        /// </summary>
+        public PlayerFaction? Side { get; init; }
 
         /// <summary>
         /// The desk and talker whose bail list opens in this window after action 43 ends the conversation.
@@ -536,6 +564,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     {
         ExpireSpeech(world);
         _characterTrading.KeepCharacterTrade(world);
+        PruneGone(world);
         Memory.Age(world);
         if (_bubbles.Count > 0) StepBubbles(world);
         if (Settings.AmbientEvents) SeeGettingUp(world);
@@ -543,6 +572,64 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         _starters.DropGone(world);
         _orders.Step(world);
         RefreshView(world);
+    }
+
+    /// <summary>
+    /// Prunes squad memories for removed squads and per-character dialogue state for removed characters whenever removals occur.
+    /// </summary>
+    void PruneGone(World world)
+    {
+        if (world.Squads.Removals != _prunedSquadRemovals)
+        {
+            _prunedSquadRemovals = world.Squads.Removals;
+            Memory.PruneRemovedSquads(world);
+        }
+
+        if (world.Characters.Removals == _prunedCharRemovals) return;
+
+        _prunedCharRemovals = world.Characters.Removals;
+        var table = world.Characters;
+        if (_permanent.Count > 0)
+        {
+            List<(CharacterId, string)>? gone = null;
+            foreach (var key in _permanent.Keys)
+            {
+                if (!table.TryResolveNext(key.Item1, out _)) (gone ??= []).Add(key);
+            }
+
+            if (gone is not null)
+            {
+                foreach (var key in gone) _permanent.Remove(key);
+            }
+        }
+
+        if (_counters.Count > 0)
+        {
+            List<(CharacterId, int)>? gone = null;
+            foreach (var key in _counters.Keys)
+            {
+                if (!table.TryResolveNext(key.Item1, out _)) (gone ??= []).Add(key);
+            }
+
+            if (gone is not null)
+            {
+                foreach (var key in gone) _counters.Remove(key);
+            }
+        }
+
+        if (_interrupts.Count > 0)
+        {
+            List<CharacterId>? gone = null;
+            foreach (var id in _interrupts.Keys)
+            {
+                if (!table.TryResolveNext(id, out _)) (gone ??= []).Add(id);
+            }
+
+            if (gone is not null)
+            {
+                foreach (var id in gone) _interrupts.Remove(id);
+            }
+        }
     }
 
     /// <summary>
@@ -666,12 +753,29 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     /// <summary>
     /// The open conversation whose NPC is <paramref name="who"/>, in any seat's window, or null.
     /// </summary>
-    Conversation? OpenWithNpc(CharacterId who) => _opens.Values.FirstOrDefault(o => o.Npc == who);
+    Conversation? OpenWithNpc(CharacterId who)
+    {
+        foreach (var o in _openList)
+            if (o.Npc == who) return o;
+
+        return null;
+    }
 
     /// <summary>
-    /// Whether <paramref name="who"/> is either side of an open player conversation, in any seat's window.
+    /// Whether <paramref name="who"/> is either side of an active (non-ended) open player conversation, in any seat's window.
     /// </summary>
-    bool InOpenTalk(CharacterId who) => _opens.Values.Any(o => o.Npc == who || o.Player == who);
+    bool InOpenTalk(CharacterId who)
+    {
+        foreach (var o in _openList)
+            if (!o.Ended && (o.Npc == who || o.Player == who)) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Makes <see cref="_openList"/> again; after every change of <see cref="_opens"/>.
+    /// </summary>
+    void OpensChanged() => _openList = [.. _opens.Values];
 
     /// <summary>
     /// Whether <paramref name="c"/> is a seat's open conversation (not a bubble, nor one already ended).
@@ -798,13 +902,17 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
 
         var c = new Conversation { Npc = npc, Player = player, Event = ev, PlayerStarted = playerStarted, Seat = owner };
         var interrupt = _interrupts.Remove(npc, out var pending) && _dialogue.Node(pending) is { IsRoot: true } root ? root : null;
-        IReadOnlyList<DialogueNode> roots = interrupt is not null ? [interrupt] : SetOf(world, n).For(ev);
+        IReadOnlyList<DialogueNode> roots = interrupt is not null ? interrupt.Children : SetOf(world, n).For(ev);
         string from = pending is null ? $"{roots.Count} root(s) of the event" : $"pending interrupt {pending}";
+
+        // A pending interrupt's root is taken as it is: only its lines are checked, never its own lock, conditions or chances (FUN_140684990 hands
+        // the root to FUN_140684320, which picks among its children, Verified). A line picked under it names it as its root through c.Root.
+        c.Root = interrupt;
         var picked = Pick(world, c, roots);
         if (picked is not { } p)
         {
             world.DialogueLines.Line(world, "talk", $"{pair}: nothing to say (from {from})");
-            if (!quiet) world.PostAbout(Cold(world, player), $"{world.ShownName(nc, ShownPlace.Notice)} has nothing to say.");
+            if (!quiet) world.PostAbout(Cold(world, player), NothingToSay(world, nc));
             return;
         }
 
@@ -813,6 +921,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         _starters.Started(npc, player);
         world.DialogueLines.Line(world, "talk", $"{pair}: conversation opens with {DialogueLog.Node(p.Root ?? p.Line)} (from {from})");
         _opens[owner] = c;
+        OpensChanged();
         _talkVersion++;
         FaceOnce(world, n, player);
         c.Root = p.Root;
@@ -882,11 +991,24 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     /// members of a trader squad do not, nor does a trader held in a cage (engine choice) or a vendor the server's vendor respawn replaced
     /// (<see cref="CharacterCold.FormerVendor"/>).
     /// </summary>
-    public bool Trades(World world, int slot) =>
-        world.Characters.Cold(slot) is { IsPlayer: false, IsImprisoned: false, FormerVendor: false, SquadId: >= 0 } cold
-        && world.Squads.Find(cold.SquadId) is { } squad
-        && (squad.Shop is not null || squad.HomeBuilding is null && _data.Db.Find(squad.TemplateId)?.ReferenceCount("vendors") > 0)
-        && (_data.Db.Find(cold.RecordId)?.GetBool("is trader") == true || SetOf(world, slot).Trades);
+    public bool Trades(World world, int slot) => Trades(world, slot, out _);
+
+    /// <summary>
+    /// <see cref="Trades(World, int)"/>, with <paramref name="withoutTalk"/> set for a trader whose dialogue has no Trade line, conditions not
+    /// checked (<see cref="DialogueSet.Trades"/>): only its record says <c>is trader</c>, and its trade opens without a conversation (engine choice:
+    /// the original opens a trade from a Trade line only). One with Trade lines trades only through a talk.
+    /// </summary>
+    internal bool Trades(World world, int slot, out bool withoutTalk)
+    {
+        withoutTalk = false;
+        if (world.Characters.Cold(slot) is not { IsPlayer: false, IsImprisoned: false, FormerVendor: false, SquadId: >= 0 } cold) return false;
+        if (world.Squads.Find(cold.SquadId) is not { } squad) return false;
+        if (squad.Shop is null && (squad.HomeBuilding is not null || !(_data.Db.Find(squad.TemplateId)?.ReferenceCount("vendors") > 0))) return false;
+        if (SetOf(world, slot).Trades) return true;
+
+        withoutTalk = _data.Db.Find(cold.RecordId)?.GetBool("is trader") == true;
+        return withoutTalk;
+    }
 
     /// <summary>
     /// Whether a character of CHARACTER record <paramref name="recordId"/> would trade as a member of a squad of template
@@ -895,6 +1017,15 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     /// </summary>
     internal bool WouldTrade(string recordId, string templateId, bool leader) =>
         _data.Db.Find(recordId)?.GetBool("is trader") == true || _dialogue.SetFor(recordId, templateId, leader, false, false).Trades;
+
+    /// <summary>
+    /// Whether this resident post offers bounty payments or prisoner bail.
+    /// </summary>
+    internal bool BountyDesk(string recordId, string templateId, bool leader)
+    {
+        var set = _dialogue.SetFor(recordId, templateId, leader, false, false);
+        return set.HasEffect(DialogueActions.PayBounty) || set.HasEffect(ChoosePrisonerBail);
+    }
 
     /// <inheritdoc/>
     public bool CanTalk(World world, int slot, CharacterId? talker = null)
@@ -975,11 +1106,14 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     }
 
     /// <summary>
-    /// Whether Meitou's Trade order may open the trade with the trader in <paramref name="slot"/> for <paramref name="talker"/> at once. The
-    /// original trades only through a dialogue line with the Trade effect (docs/game/economy.md "Who trades"), so a trader whose dialogue has such
-    /// lines opens the trade only when the line a talk would open with (a dry run of <see cref="Start"/>'s pick) leads to one: the shopkeepers'
-    /// "I ain't trading with no thief!" (DC 23 STOLE_FROM_ME on the talker) has none, so a thief gets that conversation instead (#1506). A trader
-    /// without Trade lines (<c>is trader</c>, a code mod's shop) or with nothing to say opens it.
+    /// Whether Meitou's Trade order may open the trade with the trader in <paramref name="slot"/> for <paramref name="talker"/> at once. The original
+    /// trades only through a dialogue line with the Trade effect (docs/game/economy.md "Who trades"), so a trader whose dialogue has such lines opens
+    /// the trade only when the line a talk would open with (a dry run of <see cref="Start"/>'s pick) leads to one: the shopkeepers' "I ain't trading
+    /// with no thief!" (DC 23 STOLE_FROM_ME on the talker) has none, so a thief gets that conversation instead (#1506). The conditions of the lines
+    /// below that one are not checked, since its effects and the replies chosen can change them (engine choice). With no line that passes it has
+    /// nothing to say and trades nothing, as a bar guard to whom a dialogue mod gave a Trade line for player towns (#3277). A trader without Trade
+    /// lines (<c>is trader</c>) opens it, as does a shopkeeper of the player's faction with nothing to say (a code mod's shop, Meitou only: nobody
+    /// talks to one).
     /// </summary>
     internal bool OpensTrade(World world, int slot, CharacterId talker)
     {
@@ -990,15 +1124,20 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         var roots = set.For(DialogueEvents.PlayerTalkToMe);
         var picked = TrialPick(world, npc, talker, roots);
 
-        return picked is not { } p || LeadsToTrade(p.Line, []);
+        return picked is { } p ? LeadsToTrade(p.Line) : world.Characters.Cold(slot) is { IsPlayer: true };
     }
 
     /// <summary>
-    /// Whether <paramref name="node"/> or a line under it has the Trade effect (conditions of the lines below not checked, as
-    /// <see cref="DialogueSet.Trades"/>).
+    /// Whether <paramref name="node"/> or a line under it has the Trade effect (<see cref="LeadsTo"/>).
     /// </summary>
-    static bool LeadsToTrade(DialogueNode node, HashSet<DialogueNode> seen) =>
-        seen.Add(node) && (node.Effects.Any(e => e.Action == DialogueActions.Trade) || node.Children.Any(n => LeadsToTrade(n, seen)));
+    static bool LeadsToTrade(DialogueNode node) => LeadsTo(node, static n => n.Effects.Any(e => e.Action == DialogueActions.Trade), []);
+
+    /// <summary>
+    /// The one way to ask whether <paramref name="node"/> or any line under it passes <paramref name="test"/> (conditions of the lines below not
+    /// checked, as <see cref="DialogueSet.Trades"/>); never walk <see cref="DialogueNode.Children"/> by hand, whose lines can lead back up.
+    /// </summary>
+    static bool LeadsTo(DialogueNode node, Func<DialogueNode, bool> test, HashSet<DialogueNode> seen) =>
+        seen.Add(node) && (test(node) || node.Children.Any(n => LeadsTo(n, test, seen)));
 
     /// <summary>
     /// Whether <paramref name="t"/> is a speaker on the NPC's side (itself, an interjector or its whole squad).
@@ -1055,6 +1194,14 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         c.Choices.Clear();
         foreach (var child in line.Children)
         {
+            if (child.Interjection)
+            {
+                if (FindInterjector(world, c, child) is null) continue;
+
+                c.Choices.Clear();
+                c.Choices.Add((null, "[...]", null));
+                return;
+            }
             if (!SpeakerOf(world, c, child, out var speaker)) continue;
             var me = IsNpcSide(child.Speaker) ? speaker : c.Npc;
             if (!Check(world, c, child, me, c.Player)) continue;
@@ -1064,6 +1211,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
                 c.Choices.Add((null, "[...]", null));
                 return;
             }
+            if (world.RobotReplyFix && RobotOnlyReply(line, Cold(world, speaker))) continue;
             var (said, shown) = Line(world, c, child, c.Player, c.Player, c.Npc);
             string cost = MoneySuffix(child);
             // a choice with no text and no cost is never offered (FUN_140680130); the button shows the mods' text
@@ -1071,6 +1219,15 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
         }
         if (c.Choices.Count == 0) c.Choices.Add((null, LeaveChoice, null));
     }
+
+    /// <summary>
+    /// Whether <paramref name="line"/> targets only robot races and <paramref name="speaker"/> is neither a robot nor fitted with a robot limb
+    /// (<see cref="HasRobotLimbs"/>; <see cref="World.RobotReplyFix"/>, #1468).
+    /// </summary>
+    bool RobotOnlyReply(DialogueNode line, CharacterCold? speaker) =>
+        line.TargetRace.Count > 0
+        && !HasRobotLimbs(speaker)
+        && line.TargetRace.All(id => _data.Db.Find(id)?.GetBool("is robot") == true);
 
     /// <summary>
     /// Answers choice <paramref name="index"/> of <paramref name="c"/>: a bail list's pick, a reply said and its next line, or <c>[...]</c>
@@ -1085,6 +1242,8 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
             return;
         }
         var (reply, text, chosen) = c.Choices[index];
+        if (reply is not null && !StillOffered(world, c, reply)) return;
+
         bool leave = reply is null && text == LeaveChoice;
         if (world.DialogueChoiceObservers.Picked(world, c.Player, c.Npc, reply?.Record.StringId ?? "", text, index, leave))
         {
@@ -1142,6 +1301,7 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     {
         if (!IsOpen(c)) return;
         _opens.Remove(c.Seat);
+        OpensChanged();
         _talkVersion++;
         _starters.Ended(c.Npc);
         world.DialogueLines.Line(world, "talk", $"{EventLog.Who(world, c.Npc)} with {EventLog.Who(world, c.Player)}: conversation ends");
@@ -1221,15 +1381,10 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     internal void SetLastUse(string id, double hours) => _lastUse[id] = hours;
 
     /// <summary>
-    /// The game hour each line, root and word swap was last used for clan <paramref name="ordinal"/> (&gt; 0; saved in the clans' sidecar).
+    /// The game hour each line, root and word swap was last used for a clan, by the clan's ordinal (&gt; 0; saved in the clans' sidecar).
     /// </summary>
-    internal IEnumerable<(string Id, double Hours)> ClanLastUses(int ordinal)
-    {
-        foreach (var ((faction, line), hours) in _clanLastUse)
-        {
-            if (faction == ordinal) yield return (line, hours);
-        }
-    }
+    internal ILookup<int, (string Id, double Hours)> ClanLastUses() =>
+        _clanLastUse.ToLookup(use => use.Key.Faction, use => (use.Key.Line, use.Value));
 
     /// <summary>
     /// Sets the game hour <paramref name="id"/> was last used for clan <paramref name="ordinal"/> (a clans sidecar load).
@@ -1319,7 +1474,9 @@ public sealed partial class DialogueSystem : ITickSystem, IStateHashed, IDialogu
     /// <inheritdoc/>
     public CharacterTradeView? PublishCharacterTrade(PlayerSeat seat) => _characterTrading.ViewOf(seat.Id);
     /// <inheritdoc/>
-    public CameraCut? PublishCut() => _cuts.Published;
+    public CameraCut? PublishCut() => _cuts.PublishedFor(0);
+    /// <inheritdoc/>
+    public CameraCut? PublishCut(PlayerFaction faction) => _cuts.PublishedFor(faction.Ordinal);
 
     /// <summary>
     /// EV_BOUGHT_ME_FROM_SLAVERY.

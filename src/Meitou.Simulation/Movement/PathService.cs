@@ -16,6 +16,11 @@ public readonly record struct PathRequest(
     internal byte[]? Route { get; init; }
 
     /// <summary>
+    /// The common path for nearby members of this move order.
+    /// </summary>
+    internal SquadRoute? Squad { get; init; }
+
+    /// <summary>
     /// Full road waypoints for a committed road route continuation (null for an ordinary search).
     /// </summary>
     internal RoadWaypoint[]? RoadWaypoints { get; init; }
@@ -118,6 +123,16 @@ public sealed class PathService : IDisposable
     bool _closed;
 
     /// <summary>
+    /// The requests held back since <see cref="BeginBatch"/>, in the order asked.
+    /// </summary>
+    readonly List<(PathRequest Request, int Owner, int Lane)> _batch = [];
+
+    /// <summary>
+    /// Whether requests wait for <see cref="EndBatch"/>.
+    /// </summary>
+    bool _batching;
+
+    /// <summary>
     /// The path threads of an asynchronous service that take any request, short ones first (engine choice: a quarter of the cores, 2 to 4; the
     /// simulation's own workers take half); one more takes only short ones. Routes across the world kept every thread 5-7 s while a squad walked,
     /// and its followers, out of steering range of their slots, stood until their short paths came (<b>Observed</b>, #2052).
@@ -204,11 +219,13 @@ public sealed class PathService : IDisposable
     /// Queues a request with an optional route to check or road waypoints to continue on the same worker that would search for the path.
     /// </summary>
     internal long Submit(CharacterId character, int owner, Vector3 from, Vector3 to, float radius, WaterCost water, float roadPreference,
-        byte[]? route, RoadWaypoint[]? roadWaypoints = null, int roadStartIndex = 0, RoadExitProof roadExitChecked = default)
+        byte[]? route, RoadWaypoint[]? roadWaypoints = null, int roadStartIndex = 0, RoadExitProof roadExitChecked = default,
+        SquadRoute? squad = null)
     {
         long id = Interlocked.Increment(ref _nextId);
         var request = new PathRequest(id, character, from, to, radius, water, roadPreference)
         {
+            Squad = squad,
             Route = route,
             RoadWaypoints = roadWaypoints,
             RoadStartIndex = roadStartIndex,
@@ -286,6 +303,12 @@ public sealed class PathService : IDisposable
         var flat = new Vector2(request.To.X - request.From.X, request.To.Z - request.From.Z);
         int lane = flat.LengthSquared() <= NearDistance * NearDistance ? PathQueue.NearLane : PathQueue.FarLane;
 
+        if (_batching)
+        {
+            _batch.Add((request, owner, lane));
+            return;
+        }
+
         lock (_gate)
         {
             if (!_started && !_closed) Start(null);
@@ -293,6 +316,31 @@ public sealed class PathService : IDisposable
             _queue.Add(request, owner, lane);
             Monitor.PulseAll(_gate);
         }
+    }
+
+    /// <summary>
+    /// Holds the requests that follow back until <see cref="EndBatch"/>, for a serial pass that asks for many: each one queued by itself wakes every
+    /// path thread, and the pass then waits for the gate they hold.
+    /// </summary>
+    internal void BeginBatch() => _batching = !IsSynchronous;
+
+    /// <summary>
+    /// Queues the requests since <see cref="BeginBatch"/> in their order and wakes the path threads once.
+    /// </summary>
+    internal void EndBatch()
+    {
+        _batching = false;
+        if (_batch.Count == 0) return;
+
+        lock (_gate)
+        {
+            if (!_started && !_closed) Start(null);
+
+            foreach (var (request, owner, lane) in _batch) _queue.Add(request, owner, lane);
+            Monitor.PulseAll(_gate);
+        }
+
+        _batch.Clear();
     }
 
     /// <summary>
@@ -306,6 +354,8 @@ public sealed class PathService : IDisposable
     /// </summary>
     PathAnswer Answer(PathRequest r)
     {
+        if (r.Squad?.PathFor(r) is { } shared) return new(r.Id, r.Character, shared);
+
         if (r.RoadWaypoints is { } waypoints
             && NavAdapter.ContinueRoad(_walkability, r.From, r.To, waypoints, r.RoadStartIndex, r.RoadExitChecked, r.Radius, r.Water,
                 r.RoadPreference) is { } roadPath)

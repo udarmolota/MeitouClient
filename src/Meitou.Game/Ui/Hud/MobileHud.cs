@@ -217,7 +217,7 @@ internal sealed class MobileHud(MobileIcons icons)
     /// Draws the top strip, the rail and the open panel at the HUD's scale times <see cref="Enlarge"/>.
     /// </summary>
     public void Draw(KitCanvas canvas, PlayerInterface player, CommandDock command, OutpostDock outpost, float viewportW, float viewportH,
-        float baseScale, RunSpeedLabelMode runSpeedLabels)
+        float baseScale, RunSpeedLabelMode runSpeedLabels, in DockButtons mods)
     {
         float prevScale = canvas.Scale;
         float s = baseScale * Enlarge;
@@ -237,7 +237,7 @@ internal sealed class MobileHud(MobileIcons icons)
 
         var (railR, buttonH) = RailLayout(viewportW - (Margin + RailWidth) * s, UnderStrip(player, s), viewportH - Margin * s, 6, ZoomGap, s);
         DrawRail(canvas, player, railR, buttonH, s);
-        DrawOpenPanel(canvas, player, command, railR, s, runSpeedLabels);
+        DrawOpenPanel(canvas, player, command, railR, s, runSpeedLabels, mods);
 
         canvas.Scale = prevScale;
         if (_open == Panel.Ownership) DrawOwnershipPanel(canvas, player, outpost, railR, viewportW, viewportH, baseScale);
@@ -350,7 +350,8 @@ internal sealed class MobileHud(MobileIcons icons)
     /// <summary>
     /// Draws the open panel left of the rail, its top level with the rail's.
     /// </summary>
-    void DrawOpenPanel(KitCanvas canvas, PlayerInterface player, CommandDock command, UiRect railR, float s, RunSpeedLabelMode runSpeedLabels)
+    void DrawOpenPanel(KitCanvas canvas, PlayerInterface player, CommandDock command, UiRect railR, float s, RunSpeedLabelMode runSpeedLabels,
+        in DockButtons mods)
     {
         if (_open is Panel.None or Panel.Ownership) return;
 
@@ -361,8 +362,8 @@ internal sealed class MobileHud(MobileIcons icons)
         if (DrawPanelCross(canvas, panelR, s)) _open = Panel.None;
 
         var bodyR = new UiRect(panelR.X, panelR.Y + PanelHeader * s, panelR.Width, bodyHeight * s);
-        if (_open == Panel.Menus) CommandDock.DrawMobileMenus(canvas, player, bodyR, s);
-        else command.DrawMobileOrders(canvas, player, bodyR, s, runSpeedLabels);
+        if (_open == Panel.Menus) CommandDock.DrawMobileMenus(canvas, player, bodyR, s, mods);
+        else command.DrawMobileOrders(canvas, player, bodyR, s, runSpeedLabels, mods);
     }
 
     /// <summary>

@@ -122,6 +122,26 @@ public sealed partial class World
     /// Population and occupation figures for world map tooltips (<see cref="WorldSnapshot.MapPlacePopulations"/>).
     /// </summary>
     readonly Population.MapPlacePopulations _mapPlacePopulations = new();
+    /// <summary>
+    /// <see cref="_mapPlacePopulations"/> as a server publishes it: a count over every town and camp, for the map's tooltips.
+    /// </summary>
+    readonly SlowView<IReadOnlyList<Population.MapPlacePopulation>> _slowMapPlaces = new(phase: 0, every: 30);
+    /// <summary>
+    /// The benches' smiths (<see cref="Production.ProductionSystem.SmithsView"/>) as a server publishes them.
+    /// </summary>
+    readonly SlowView<IReadOnlyDictionary<string, Production.CraftSmithView>> _slowSmiths = new(phase: 1);
+    /// <summary>
+    /// <see cref="ShopListings"/> as a server publishes them.
+    /// </summary>
+    readonly SlowView<IReadOnlyList<Trading.PlayerShopListing>> _slowShopListings = new(phase: 2);
+    /// <summary>
+    /// <see cref="ShopSignList"/> as a server publishes it.
+    /// </summary>
+    readonly SlowView<IReadOnlyList<Trading.ShopSignPlacement>> _slowShopSigns = new(phase: 4);
+    /// <summary>
+    /// <see cref="Locks.FixtureRegistry.ContainerSpots"/> as a server publishes them: every container's lock is looked at for it.
+    /// </summary>
+    readonly SlowView<IReadOnlyList<Locks.ContainerSpot>> _slowContainers = new(phase: 3, every: 4);
 
     /// <summary>
     /// The containers a take by the player's faction would steal from (<see cref="WorldSnapshot.TheftContainers"/>), kept between publishes.
@@ -211,6 +231,12 @@ public sealed partial class World
     internal CharacterSnapshot?[] ShownSlots => _shownBuffer?.Slots ?? [];
 
     /// <summary>
+    /// Whether the last publish was of a tick already published: a paused game's, after a command. What a server keeps between publishes is made
+    /// again then, as no later tick brings it up to date.
+    /// </summary>
+    internal bool RepeatedPublish { get; private set; }
+
+    /// <summary>
     /// Ensures <see cref="Snapshot"/> reflects the current <see cref="Tick"/> when publishing was deferred on a dedicated server.
     /// </summary>
     internal void EnsurePublished(TickProfile? prof = null)
@@ -229,6 +255,7 @@ public sealed partial class World
     /// snapshot's (<see cref="MotionOf"/>).</param>
     internal void Publish(TickProfile? prof = null, bool farShared = false, bool views = true)
     {
+        RepeatedPublish = _lastPublishedTick == Tick;
         var table = Characters;
         var state = table.Previous;
         var viewer = Player;
@@ -487,12 +514,15 @@ public sealed partial class World
             TerrainPatchesRevision = GroundViews.TerrainPatchesRevision,
             MapPatches = GroundViews.MapPatches(),
             MapPatchesRevision = GroundViews.MapPatchesRevision,
+            MapOrigin = GroundViews.MapOrigin,
+            MapOriginShiftSeq = GroundViews.MapOriginShiftSeq,
+            MapOriginCameraOffset = GroundViews.MapOriginCameraOffset,
             LevelBuildings = LevelViews.States(population),
             LevelBuildingsRevision = LevelViews.Revision,
             PlayedTownBuildings = Fixtures.PlayedProperties(this),
             HouseListings = HouseMarket.Published(this, population),
-            PlayerShops = ShopListings.Published(this, population),
-            ShopSigns = ShopSignList.Published(this, population),
+            PlayerShops = _slowShopListings.Of(this, () => ShopListings.Published(this, population)),
+            ShopSigns = _slowShopSigns.Of(this, () => ShopSignList.Published(this, population)),
             HouseListingsRevision = HouseMarket.Revision,
             Sites = LevelViews.Sites,
             NavShapes = GroundViews.NavShapes,
@@ -512,9 +542,8 @@ public sealed partial class World
             Projectiles = _projectiles?.PublishProjectiles() ?? [],
             Extras = extras,
             ModExtras = ModExtrasOf(extras),
-            CameraCut = _dialogues?.PublishCut(),
             Speech = PublishSpeech(),
-            Buildings = Buildings.Published(),
+            Buildings = Buildings.Published(this),
             CarrierFloors = CarrierSpaces.Floors,
             BuildingsRevision = Buildings.Revision,
             NestBuildings = NestBuildings.Published(),
@@ -528,7 +557,7 @@ public sealed partial class World
             GroundItems = GroundItems.Published(),
             GroundItemsRevision = GroundItems.Revision,
             Doors = Fixtures.PublishedDoors(),
-            Containers = Fixtures.ContainerSpots,
+            Containers = _slowContainers.Of(this, () => Fixtures.ContainerSpots),
             TheftContainers = _theftContainers.Of(this),
             Beds = Fixtures.BedSpots,
             Dummies = Fixtures.TrainingSpots,
@@ -539,8 +568,8 @@ public sealed partial class World
             Outposts = _production?.OutpostView(this) ?? [],
             WorkSites = _production?.WorkSitesView(this) ?? [],
             MapSquads = _mapSquads.Published(this),
-            MapPlacePopulations = _mapPlacePopulations.Published(this),
-            Smiths = _production?.SmithsView(this) ?? Snapshot.Smiths,
+            MapPlacePopulations = _slowMapPlaces.Of(this, () => _mapPlacePopulations.Published(this)),
+            Smiths = _slowSmiths.Of(this, () => _production?.SmithsView(this) ?? Snapshot.Smiths),
         };
     }
 
@@ -568,9 +597,11 @@ public sealed partial class World
     {
         var population = SystemOf<PopulationSystem>()?.Data;
         var (standings, standingsRevision) = FactionViews.StandingsOf(faction, population?.Relations);
+        var craftStations = _production?.CraftStationsView(this, faction) ?? [];
 
         return new WorldSnapshot(Tick, [])
         {
+            CameraCut = _dialogues?.PublishCut(faction),
             Towns = faction.Towns,
             Camps = faction.Camps,
             KnownFactions = FactionViews.KnownOf(faction, census.Dissolved),
@@ -580,10 +611,12 @@ public sealed partial class World
             CappedHeads = census.Capped,
             UnlockedBuildings = faction.Research.Offered(CopperDrills, StockBuildings),
             OwnedTownBuildings = Fixtures.OwnedProperties(faction.Index),
+            FactionProperties = Construction.FactionProperties.ForFaction(this, population, faction.Index),
+            PropertyLedger = Settings.Server is null ? [] : Players.Upkeep.Ledger.For(faction.Index),
             Research = _production?.ResearchView(this, faction) ?? Production.ResearchSnapshot.Empty,
             OwnedTowns = _production?.OwnedTownsView(this, faction) ?? [],
-            CraftStations = _production?.CraftStationsView(this, faction) ?? [],
-            Crafts = _production?.CraftsView(this, faction) ?? Snapshot.Crafts,
+            CraftStations = craftStations,
+            Crafts = _production?.CraftsView(this, faction, craftStations) ?? Snapshot.Crafts,
             Standings = standings,
             StandingsRevision = standingsRevision,
             FactionFormation = SquadAiKeys.FormationOf(this, faction.Index, population?.Factions),
@@ -654,14 +687,11 @@ public sealed partial class World
 
         if (playerSlotsByFaction is not null)
         {
-            foreach (var (otherFaction, slots) in playerSlotsByFaction)
+            foreach (int otherFaction in relations.TacticalAlliesOf(faction.Index))
             {
-                if (otherFaction == faction.Index) continue;
+                if (!playerSlotsByFaction.TryGetValue(otherFaction, out var slots)) continue;
 
                 bool isCoal = relations.IsCoalitionMate(faction.Index, otherFaction);
-                bool isAlly = isCoal || relations.Treaty(faction.Index, otherFaction) == Meitou.Data.Gameplay.FactionTreaty.Allied;
-                if (!isAlly) continue;
-
                 for (int k = 0; k < slots.Count; k++)
                 {
                     int s = slots[k];
@@ -708,9 +738,9 @@ public sealed partial class World
         if (Players.Seats.Count < 2) return [];
 
         List<SeatSelection>? selections = null;
-        foreach (var seat in Players.Seats)
+        foreach (var seat in Players.SeatsPlaying(faction))
         {
-            if (seat.Faction != faction || seat.Away || seat.HideName || seat.Selection.Count == 0) continue;
+            if (seat.Away || seat.HideName || seat.Selection.Count == 0) continue;
             if (seat.Id == 0 && Settings.Server is not null) continue;
 
             selections ??= [];
@@ -736,8 +766,7 @@ public sealed partial class World
         var viewer = vf.Viewer;
         var seat = viewer.Seat;
         var population = SystemOf<PopulationSystem>()?.Data;
-        var inspected = viewer.InspectedBuilding;
-        bool hasInspected = inspected is not null;
+        var panels = PanelsOf(viewer, population, combat);
 
         return new WorldSnapshot(Tick, [])
         {
@@ -754,19 +783,19 @@ public sealed partial class World
             Held = viewer.Held is { } held ? Items.HeldItemView.Of(held) : null,
             HeldSerial = viewer.HeldSerial,
             InventoriesClosed = viewer.InventoriesClosed,
-            InspectedBuilding = hasInspected ? InspectedBuildingOf(SystemOf<Locks.BedSystem>(), viewer, population) : null,
-            InspectedRichness = hasInspected ? _production?.RichnessOf(this, inspected) : null,
-            InspectedProperty = hasInspected ? Construction.PropertyTransfers.ListingOf(this, inspected, viewer.Faction) : null,
-            ClaimableProperty = hasInspected ? Construction.PropertyTransfers.ClaimListingOf(this, inspected, viewer.Faction) : null,
-            InspectedReclaim = hasInspected ? Players.Reclaims.ViewOf(this, population, inspected, viewer.Faction) : null,
-            InspectedGateOpens = hasInspected && Construction.TownLookup.HeldGateTown(this, inspected, viewer.Faction) is not null,
-            InspectedLease = hasInspected ? Players.Leases.ViewOf(this, inspected, viewer.Faction) : null,
-            InspectedInnRental = hasInspected ? Players.InnRentals.ViewOf(this, population, inspected, viewer.Faction) : null,
-            InspectedSale = hasInspected ? Construction.PropertyTransfers.SaleListingOf(this, inspected, viewer.Faction) : null,
-            InspectedLevelPower = hasInspected ? _production?.LevelPowerOf(this, inspected) : null,
-            InspectedTownMachine = hasInspected ? _production?.TownMachineOf(this, inspected) : null,
-            InspectedOwnMachine = hasInspected ? _production?.OwnTownMachineOf(this, inspected, viewer.Faction) : null,
-            InspectedTurret = hasInspected ? combat?.TurretPanelOf(this, inspected) : null,
+            InspectedBuilding = panels?.Detail,
+            InspectedRichness = panels?.Richness,
+            InspectedProperty = panels?.Property,
+            ClaimableProperty = panels?.Claimable,
+            InspectedReclaim = panels?.Reclaim,
+            InspectedGateOpens = panels is { GateOpens: true },
+            InspectedLease = panels?.Lease,
+            InspectedInnRental = panels?.InnRental,
+            InspectedSale = panels?.Sale,
+            InspectedLevelPower = panels?.LevelPower,
+            InspectedTownMachine = panels?.TownMachine,
+            InspectedOwnMachine = panels?.OwnMachine,
+            InspectedTurret = panels?.Turret,
             Machines = OpenContainerView(viewer) is { } container ? Production.ShownMachineList.WithExtra(machines, container) : machines,
             ContainerSections = Items.ContainerSections.Published(this, viewer.Seat),
             Viewer = SeatViews.Of(viewer, population),
@@ -778,24 +807,109 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// Pre-warms shared per-tick caches before parallel <see cref="SeatViewsOf"/> calls run across distinct seats.
+    /// Held while the panels of a seat's selected building are made (<see cref="PanelsOf"/>). A send's capture makes the seats' views in parallel
+    /// (<see cref="Replication.ReplicationParts.PrepareSeats"/>), and the panels fill caches the production system keeps (a rock's yield, a town's
+    /// power, the one level machine), which two players' panels would write at once.
     /// </summary>
-    internal void PrepareSeatViewBatch() => _ = ArrivalResultOf();
+    readonly Lock _inspectedPanels = new();
 
     /// <summary>
-    /// Pre-warms shared batch caches and per-faction ordinal slots before parallel <see cref="CachedFactionViewsOf"/> calls run across distinct
-    /// factions.
+    /// The panels of the building <paramref name="viewer"/> selects (null: none): on a server the seat's last ones while they hold
+    /// (<see cref="Publishing.InspectedPanels.Holds"/>), else made now.
+    /// </summary>
+    Publishing.InspectedPanels? PanelsOf(PlayerState viewer, PopulationData? population, Combat.CombatSystem? combat)
+    {
+        if (viewer.InspectedBuilding is not { } inspected) return null;
+        if (viewer.Seat.KeptPanels is { } kept && kept.Holds(this, viewer)) return kept;
+
+        lock (_inspectedPanels) return viewer.Seat.KeptPanels = MakePanels(viewer, inspected, population, combat);
+    }
+
+    /// <summary>
+    /// The panels of building <paramref name="inspected"/> as <paramref name="viewer"/> sees them now, under <see cref="_inspectedPanels"/>.
+    /// </summary>
+    Publishing.InspectedPanels MakePanels(PlayerState viewer, string inspected, PopulationData? population, Combat.CombatSystem? combat) =>
+        new(inspected, viewer.Faction, Tick)
+        {
+            Detail = InspectedBuildingOf(SystemOf<Locks.BedSystem>(), viewer, population),
+            Richness = _production?.RichnessOf(this, inspected),
+            Property = Construction.PropertyTransfers.ListingOf(this, inspected, viewer.Faction),
+            Claimable = Construction.PropertyTransfers.ClaimListingOf(this, inspected, viewer.Faction),
+            Reclaim = Players.Reclaims.ViewOf(this, population, inspected, viewer.Faction),
+            GateOpens = Construction.TownLookup.HeldGateTown(this, inspected, viewer.Faction) is not null,
+            Lease = Players.Leases.ViewOf(this, inspected, viewer.Faction),
+            InnRental = Players.InnRentals.ViewOf(this, population, inspected, viewer.Faction),
+            Sale = Construction.PropertyTransfers.SaleListingOf(this, inspected, viewer.Faction),
+            LevelPower = _production?.LevelPowerOf(this, inspected),
+            TownMachine = _production?.TownMachineOf(this, inspected),
+            OwnMachine = _production?.OwnTownMachineOf(this, inspected, viewer.Faction),
+            Turret = combat?.TurretPanelOf(this, inspected),
+        };
+
+    /// <summary>
+    /// Pre-warms shared per-tick caches before parallel <see cref="SeatViewsOf"/> calls run across distinct seats; <paramref name="census"/>: the
+    /// heads already counted for the seats' factions (null: none).
+    /// </summary>
+    internal void PrepareSeatViewBatch(IReadOnlyDictionary<PlayerFaction, Factions.FactionCensus>? census = null)
+    {
+        SeatCensus = census;
+        _storageHolders ??= new(this);
+        _ = ArrivalResultOf();
+        (_seatGrid ??= new SpatialGrid(SeatGridCell)).BuildPrevious(Characters);
+        SeatGrid = _seatGrid;
+        if (Departures.Any && Players.Mode == PlayerMode.FreeClans) Departures.KeepJoined(this);
+    }
+
+    /// <summary>
+    /// Ends the batch of <see cref="PrepareSeatViewBatch"/>: the world may change again.
+    /// </summary>
+    internal void EndSeatViewBatch()
+    {
+        SeatGrid = null;
+        SeatCensus = null;
+        Departures.ForgetJoined();
+    }
+
+    /// <summary>
+    /// The heads of the factions of the seats whose views a batch makes, counted once for it (null outside one, or not counted): each talk that could
+    /// recruit asks whether its faction is full.
+    /// </summary>
+    internal IReadOnlyDictionary<PlayerFaction, Factions.FactionCensus>? SeatCensus { get; private set; }
+
+    /// <summary>
+    /// The edge of a cell of <see cref="SeatGrid"/>: a quarter of the circle a seat's talkable characters are looked for in.
+    /// </summary>
+    const float SeatGridCell = 500;
+
+    /// <summary>
+    /// The grid <see cref="SeatGrid"/> gives out, kept for its arrays.
+    /// </summary>
+    SpatialGrid? _seatGrid;
+
+    /// <summary>
+    /// The living characters of the last tick by place while a batch of seats' views is made (null outside one): so a seat looks at those around it
+    /// and not at every character of the world.
+    /// </summary>
+    internal SpatialGrid? SeatGrid { get; private set; }
+
+    /// <summary>
+    /// Pre-warms shared batch caches, owned-property sets and per-faction ordinal slots before parallel <see cref="CachedFactionViewsOf"/> calls run
+    /// across distinct factions.
     /// </summary>
     internal void PrepareFactionViewBatch(IReadOnlyList<PlayerFaction> factions)
     {
         int maxOrdinal = -1;
         for (int i = 0; i < factions.Count; i++)
+        {
             if (factions[i].Ordinal > maxOrdinal) maxOrdinal = factions[i].Ordinal;
+
+            _ = Fixtures.OwnedProperties(factions[i].Index);
+        }
 
         if (maxOrdinal < 0) return;
 
         var population = SystemOf<PopulationSystem>()?.Data;
-        _production?.PrepareFactionViewBatch(this, maxOrdinal);
+        _production?.PrepareFactionViewBatch(this, factions, maxOrdinal);
         MarketViews.PrepareBatch(this, population);
     }
 
@@ -869,7 +983,16 @@ public sealed partial class World
         var items = grid.Items.Select(ContainerItem);
         if (sections.Count > 0) items = items.Where(view => !sections.Any(s => s.Name == grid.Items[view.Index].Section));
         var storage = new InventoryView(grid.Width, grid.Height, 0, 0, Array.AsReadOnly(items.ToArray()));
-        return new Production.MachineSnapshot(id, f.RecordId, [], null, storage, null, 0, 0, 0) { IsContainer = true };
+        var (heading, capacity) = population?.Db is { } db && db.Find(f.RecordId) is { } rec
+            ? Data.Gameplay.Construction.MachineData.StorageWindow(db, rec)
+            : default;
+
+        return new Production.MachineSnapshot(id, f.RecordId, [], null, storage, null, 0, 0, 0)
+        {
+            IsContainer = true,
+            StorageLimitName = heading,
+            StorageCapacity = capacity,
+        };
 
         // An item of the container, stolen for the container's owner faction as a storage's.
         InventoryItemView ContainerItem(Items.ItemInstance item, int index) =>
@@ -895,10 +1018,11 @@ public sealed partial class World
         {
             for (int i = 0; i < members.Length; i++)
             {
-                if (!Characters.TryResolveNext(members[i], out int slot) || Characters.Cold(slot)?.JoinedWith is not { } key) continue;
+                if (!Characters.TryResolveNext(members[i], out int slot) || Characters.Cold(slot) is not { } cold) continue;
+                if (Factions.Clans.ClaimOf(faction, cold) is not { } key) continue;
 
                 joined ??= new int[members.Length];
-                joined[i] = Players.Seats.FirstOrDefault(s => s.Faction == faction && s.MemberKey == key)?.Id ?? -1;
+                joined[i] = Players.RemoteSeatOf(faction, key)?.Id ?? -1;
             }
         }
 
@@ -909,6 +1033,7 @@ public sealed partial class World
             LeaderAhead = squad.LeaderAhead,
             Leader = squad.Leader,
             Controllers = ControllersOf(squad, faction),
+            OfflineControllers = OfflineControllersOf(squad, faction),
             JoinedWithSeats = joined,
         };
     }
@@ -921,7 +1046,27 @@ public sealed partial class World
     {
         if (faction.Roles.ControllersOf(squad.Id) is not { } keys) return null;
 
-        return [.. Players.Seats.Where(seat => seat.Faction == faction && keys.Contains(seat.MemberKey)).Select(seat => seat.Id)];
+        return [.. Players.SeatsPlaying(faction).Where(seat => keys.Contains(seat.MemberKey)).Select(static seat => seat.Id)];
+    }
+
+    /// <summary>
+    /// How many current members of <paramref name="faction"/> besides its owner are on <paramref name="squad"/>'s control list while holding no seat
+    /// (<see cref="SquadView.OfflineControllers"/>).
+    /// </summary>
+    int OfflineControllersOf(Squad squad, PlayerFaction faction)
+    {
+        if (faction.Roles.ControllersOf(squad.Id) is not { Count: > 0 } keys) return 0;
+
+        bool hostPlays = ClanMembership.IsPlayed(this, Players.Seats[0]);
+        int count = 0;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            string key = keys[i];
+            if (key == faction.Roles.Owner) continue;
+            if (Players.IsMember(faction, key, hostPlays) && !Players.HasSeatOn(faction, key, hostPlays)) count++;
+        }
+
+        return count;
     }
 
     /// <summary>
@@ -1060,6 +1205,8 @@ public sealed partial class World
 
         s.Id = id;
         s.Appearance = LocalHiddenSlots || PvpHiddenSlots ? cold?.DrawnAppearance(ModFaults) : cold?.DrawnOwnAppearance(ModFaults);
+        s.HiddenRegions = cold?.DrawnHiddenRegions(ModFaults) ?? BodyRegions.None;
+        s.ShownRegions = cold?.DrawnShownRegions(ModFaults) ?? BodyRegions.None;
         s.Lean = cold is { InSomething: Locks.HeldState.Bed, InWhat: { } lainIn } && Fixtures.Find(lainIn) is { } bed
             ? Locks.FixtureRegistry.LeanOf(bed)
             : cold?.ModHold?.Lean;
@@ -1089,9 +1236,13 @@ public sealed partial class World
         s.Name = cold?.Name ?? "";
         s.RecordId = cold?.RecordId ?? "";
         s.SquadId = cold?.SquadId ?? -1;
+        s.IsSquadLeader = cold is { SquadId: >= 0 } && Squads.Find(cold.SquadId) is { Members.Count: > 1 } squad
+            && PopulationSystem.ActingLeaderOf(this, squad) == id;
         s.IsPlayer = cold?.IsPlayer ?? false;
-        s.IsTrader = talk?.Trades(this, i)
+        bool withoutTalk = true;
+        s.IsTrader = talk?.Trades(this, i, out withoutTalk)
             ?? (cold is { IsPlayer: false, FormerVendor: false, SquadId: >= 0 } && Squads.Find(cold.SquadId)?.Shop is not null);
+        s.TradesWithoutTalk = s.IsTrader && withoutTalk;
         s.IsDiplomat = cold?.NpcClass == FundamentalType.Diplomat;
         s.WantsToTalk = _dialogues?.HasInterrupt(id) ?? false;
     }
@@ -1321,8 +1472,13 @@ public sealed partial class World
     {
         if (wearerFaction == viewer.Index) return LocalHiddenSlots || PvpHiddenSlots;
 
-        return PvpHiddenSlots && !hostile && !Factions.PvpZone.Holds(this, slot);
+        return !hostile && HidesSlotsFromStrangers(slot);
     }
+
+    /// <summary>
+    /// Whether a faction that neither owns the character in <paramref name="slot"/> nor is its enemy sees its slots hidden.
+    /// </summary>
+    bool HidesSlotsFromStrangers(int slot) => PvpHiddenSlots && !Factions.PvpZone.Holds(this, slot);
 
     /// <summary>
     /// Fills the members that depend on the viewer's seat (<see cref="SnapshotBucket.Seat"/> and the seat part of the derived ones): selection and
@@ -1353,6 +1509,11 @@ public sealed partial class World
             && (viewerFaction < 0 || v.Cold.Faction == viewerFaction)
             ? v.Cold.HiddenSlotsSorted
             : [];
+        s.HeadgearHair = v.Cold is { HeadgearHair: not HeadgearHairMode.Default, IsPlayer: true }
+            && (seen.Detailed || seen.Windowed)
+            && (viewerFaction < 0 || v.Cold.Faction == viewerFaction)
+            ? v.Cold.HeadgearHair
+            : HeadgearHairMode.Default;
     }
 
     /// <summary>
@@ -1397,8 +1558,10 @@ public sealed partial class World
         s.AllSkills = detailed && cold!.Stats is { } allStats ? AllSkillsOf(cold, allStats) : [];
         s.StoredSkills = detailed && cold!.Stats is { } storedStats ? StoredSkillsOf(cold, storedStats) : [];
         s.SkillXpMultipliers = detailed && cold!.Race is { } skillRace ? skillRace.StatMultiplierList : [];
+        bool closeQuarters = detailed && Combat.CombatSystem.CloseQuarters(this, i);
         s.Hud = detailed && cold!.Medical is { } hudMed && cold.Race is { } hudRace && cold.Stats is { } hudStats
-            ? HudOf(id, cold, hudMed, hudRace, hudStats, state[i], combat, bodyConstants, !Sight.Outdoors(i), Sight.Inside(i), population?.Db)
+            ? HudOf(id, cold, hudMed, hudRace, hudStats, state[i], combat, bodyConstants, closeQuarters || !Sight.Outdoors(i), closeQuarters,
+                population?.Db)
             : null;
         s.Meters = detailed && cold!.Meters is { } meters ? Array.AsReadOnly((Bodies.MeterReading?[])meters.Clone()) : [];
         s.ModSkills = detailed && Bodies.ModSkills.All.Count > 0 && cold!.Stats is { } modStats
@@ -1704,6 +1867,29 @@ public sealed partial class World
     }
 
     /// <summary>
+    /// <see cref="ForFaction"/> of the human character <paramref name="source"/> for any faction that has nothing to do with it: not its own, none
+    /// it keeps a shop for and none it is hostile to.
+    /// </summary>
+    internal FactionValues ForStranger(CharacterSnapshot source)
+    {
+        var look = Characters.Cold(source.Id.Slot) is { OwnAppearance: not null } cold && HidesSlotsFromStrangers(source.Id.Slot)
+            ? cold.DrawnOwnAppearance(ModFaults)
+            : null;
+
+        return new FactionValues(source.NeutralTrader, false, false, false, look);
+    }
+
+    /// <summary>
+    /// Whether the character in <paramref name="slot"/> can be one <see cref="IsDownedNpc"/> is true for, by the slots' columns alone: out, in a
+    /// bed or resting.
+    /// </summary>
+    internal bool MayBeDowned(int slot) =>
+        slot < Characters.HighWater
+        && ((Characters.ColumnOf(ColdColumn.Posture)[slot] & (byte)PostureBits.Unconscious) != 0
+            || Characters.ColumnOf(ColdColumn.Held)[slot] == (byte)Locks.HeldState.Bed
+            || Characters.NextTaskColumn[slot] == (byte)CharacterTask.Rest);
+
+    /// <summary>
     /// Whether the character in <paramref name="slot"/> is an NPC asleep or unconscious: the ones <see cref="CharacterSnapshot.InPlayerBuilding"/>
     /// can be true for.
     /// </summary>
@@ -1731,7 +1917,7 @@ public sealed partial class World
     static readonly string[] MainGrid = ["main"];
 
     /// <summary>
-    /// Display-only world root pose for a character actively playing a <see cref="Carriers.ModClip"/> with <see cref="Carriers.ModClip.Drawn"/>;
+    /// Display-only world root pose for a sleigh pilot or a character actively playing a <see cref="Carriers.ModClip"/> with <see cref="Carriers.ModClip.Drawn"/>;
     /// null otherwise. Fast-paths out with one null check when unused.
     /// </summary>
     Carriers.ModClipPose? DrawnModPose(CharacterCold? cold)
@@ -1815,7 +2001,7 @@ public sealed partial class World
         string name = data is { Factions: { } factions } && (uint)c.DisguiseFaction < (uint)factions.Count
             ? ShownName(factions[c.DisguiseFaction])
             : "";
-        bool secure = SystemOf<Crime.ArrestSystem>()?.SecureLocation(this, at) ?? false;
+        bool secure = SystemOf<Crime.ArrestSystem>()?.SecureLocation(this, c, at) ?? false;
         return new DisguiseView(c.DisguiseLevel, name, c.RecentlyWanted, Crime.ArrestSystem.SeenFaction(c) != c.Faction, secure,
             Marked(Crime.ArrestSystem.SameFactionMark), Marked(Crime.ArrestSystem.SlaveOwnerMark), Marked(Crime.ArrestSystem.KnowsMeMark));
     }
@@ -2019,7 +2205,8 @@ public sealed partial class World
     /// The inventory window's view: Total Weight is the carried weight (<see cref="Bodies.Encumbrance.CarriedWeight"/>, a carried person included
     /// and a living holder's death items left out, as the original's panel <c>FUN_1405d4260</c>, docs/game/ui-screens.md), the maximum from the
     /// holder's strength times the stats multiplier (an animal's age) and the burden factor from its strength; both with code mods' carry
-    /// modifiers. The weight counts the item on the <paramref name="viewer"/>'s mouse.
+    /// modifiers. The weight counts the item on the <paramref name="viewer"/>'s mouse. A live animal's shut grid
+    /// (<see cref="Items.InventoryCommands.MainClosed"/>) leaves its death items out, so its window can show goods that got in there.
     /// </summary>
     InventoryView InventoryViewOf(CharacterCold cold, Items.Inventory grid, PopulationData? population, GameConstants? constants,
         Func<Items.ItemInstance, float?>? steal, PlayerState viewer)
@@ -2030,7 +2217,7 @@ public sealed partial class World
         var stats = constants is null ? null : cold.Stats;
         var carry = stats?.CarryModifiersOrNull;
         return new InventoryView(grid.Width, grid.Height, grid.Backpack?.Contents?.Width ?? 0, grid.Backpack?.Contents?.Height ?? 0,
-            ItemsOf(grid, cold.Faction, population, steal))
+            ItemsOf(grid, cold.Faction, population, steal, withoutDeath: Items.InventoryCommands.MainClosed(cold)))
         {
             TotalWeight = constants is null ? items : Encumbrance.CarriedWeight(constants, items, carrying),
             CarryCapacity = stats is null ? null : Encumbrance.WindowCapacity(constants!, stats.Strength * stats.Scale, strengthMult, carry, stats.Terms),
@@ -2052,11 +2239,38 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// The inventory panel's items shown in a grid, with <paramref name="steal"/>'s stealing chance of each (null: none).
+    /// <summary>
+    /// Thread-local staging list reused by <see cref="ItemsOf"/> so publishing avoids LINQ and resize allocations.
+    /// </summary>
+    [ThreadStatic]
+    static List<InventoryItemView>? s_itemViews;
+
+    /// <summary>
+    /// The inventory panel's items shown in a grid, with <paramref name="steal"/>'s stealing chance of each (null: none);
+    /// <paramref name="withoutDeath"/>: none of the main grid's death items.
     /// </summary>
     IReadOnlyList<InventoryItemView> ItemsOf(Items.Inventory grid, int faction, PopulationData? population,
-        Func<Items.ItemInstance, float?>? steal = null) =>
-        Array.AsReadOnly(grid.Shown().Select(shown => ItemViewOf(shown.Index, shown.Item, faction, population, steal)).ToArray());
+        Func<Items.ItemInstance, float?>? steal = null, bool withoutDeath = false)
+    {
+        if (grid.Items.Count == 0) return Array.Empty<InventoryItemView>();
+
+        var views = s_itemViews ??= [];
+        views.Clear();
+        try
+        {
+            foreach (var shown in grid.Shown())
+            {
+                if (withoutDeath && shown.Item is { Death: true, Section: "main" }) continue;
+                views.Add(ItemViewOf(shown.Index, shown.Item, faction, population, steal));
+            }
+
+            return views.Count == 0 ? Array.Empty<InventoryItemView>() : Array.AsReadOnly(views.ToArray());
+        }
+        finally
+        {
+            views.Clear();
+        }
+    }
 
     /// <summary>
     /// One item of <see cref="ItemsOf"/>, with its stolen mark for its holder's <paramref name="faction"/> (<see cref="WithStolenMark"/>).
@@ -2196,7 +2410,7 @@ public sealed partial class World
         // The quick right click's tests (FUN_1407fb410): the organic need score above 0.01 is first aid (order 25), else the robot one is robot
         // repair (60).
         float capacity = MathF.Max(MedicalState.BloodCapacity(race, cold.Stats?.Strength ?? 50, med.HasStatsObject, med.ScaleK, med.ScaleZ), 1);
-        var (organicNeed, robotScore) = med.FirstAidNeeds(race, capacity, extraBloodLoss);
+        var (organicNeed, robotScore) = med.FirstAidNeeds(race, capacity, med.ExtraBloodLoss);
         bool organic = organicNeed > MedicalState.AidNeedFloor;
         bool robotNeed = robotScore > MedicalState.AidNeedFloor;
         bool robot = !organic && robotNeed;
@@ -2220,6 +2434,27 @@ public sealed partial class World
     HudView HudOf(CharacterId id, CharacterCold cold, MedicalState med, RaceData race, CharacterStats stats, in CharacterHot hot,
         Combat.CombatSystem? combat,
         GameConstants? constants, bool inBuilding, bool inside, Data.GameDatabase? db = null)
+    {
+        if (Settings.Server is null) return MakeHud(id, cold, med, race, stats, in hot, combat, constants, inBuilding, inside, db);
+        if (!RepeatedPublish && cold.KeptHud is { } kept && Tick - kept.Tick < ServerHudTicks)
+            return kept.View with { Blood = med.Blood, Bleeding = med.Bleeding, Fed = med.Fed };
+
+        var view = MakeHud(id, cold, med, race, stats, in hot, combat, constants, inBuilding, inside, db);
+        cold.KeptHud = new Publishing.KeptHud(Tick, view);
+        return view;
+    }
+
+    /// <summary>
+    /// The ticks a server keeps a character's stat lines and tooltips for: they are long lists of texts, and every player's selection asks for them at
+    /// each update. Its blood and food are always the tick's.
+    /// </summary>
+    const int ServerHudTicks = 10;
+
+    /// <summary>
+    /// The HUD <see cref="HudOf"/> gives, made from the character's state now.
+    /// </summary>
+    HudView MakeHud(CharacterId id, CharacterCold cold, MedicalState med, RaceData race, CharacterStats stats, in CharacterHot hot,
+        Combat.CombatSystem? combat, GameConstants? constants, bool inBuilding, bool inside, Data.GameDatabase? db)
     {
         // Movement +0x24 currentlyMoving: the current speed (+0xb8, the Athletics line's too) above 0.1 (CharMovement::update).
         bool moving = hot.Velocity.X * hot.Velocity.X + hot.Velocity.Z * hot.Velocity.Z > 0.1f * 0.1f;

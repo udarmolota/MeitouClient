@@ -18,6 +18,12 @@ public interface IWorldStates
     bool IsTrue(string worldStateId);
 
     /// <summary>
+    /// The answer for a talk with someone of the human faction <paramref name="playerFaction"/> (-1: with none), which the state's <c>player ally</c>
+    /// and <c>player enemy</c> entries are then about, instead of the first player's (Meitou, a world of several players).
+    /// </summary>
+    bool IsTrue(string worldStateId, int playerFaction) => IsTrue(worldStateId);
+
+    /// <summary>
     /// No state holds (a plan given it); a population given it answers live instead (<see cref="PopulationSystem.States"/>).
     /// </summary>
     public static IWorldStates None { get; } = new NoStates();
@@ -27,7 +33,13 @@ public interface IWorldStates
     /// skips it.
     /// </summary>
     public static bool Passes(IWorldStates states, GameDatabase db, string worldStateId, int v0) =>
-        db.Find(worldStateId) is not { Type: FcsRecordType.WorldEventState } || states.IsTrue(worldStateId) == (v0 == 1);
+        Passes(states, db, worldStateId, v0, -1);
+
+    /// <summary>
+    /// The entry above for a talk with someone of the human faction <paramref name="playerFaction"/> (-1: with none).
+    /// </summary>
+    internal static bool Passes(IWorldStates states, GameDatabase db, string worldStateId, int v0, int playerFaction) =>
+        db.Find(worldStateId) is not { Type: FcsRecordType.WorldEventState } || states.IsTrue(worldStateId, playerFaction) == (v0 == 1);
 
     /// <summary>
     /// The answer of <see cref="None"/>: no state holds.
@@ -127,6 +139,17 @@ public static class SquadFactory
     /// </summary>
     public static int Most(int v0, int v1, float multiplier, bool dontMultiply) =>
         Scaled(v1 != 0 && v1 != 100 && v1 > v0 ? v1 : v0, multiplier, dontMultiply);
+
+    /// <summary>
+    /// The fewest and most <see cref="Count"/> gives for a member list entry with no squad size multiplier.
+    /// </summary>
+    public static (int Least, int Most) MemberRange(RecordLink entry) => (entry.V0, Most(entry.V0, entry.V1, 1, dontMultiply: true));
+
+    /// <summary>
+    /// How many squads one <c>housemates</c> entry makes (<c>FUN_14057f820</c>): v0, or an integer in [v0, v1] when v1 is above v0.
+    /// </summary>
+    public static (int Least, int Most) HousemateRange(RecordLink mate) =>
+        mate.V1 > 0 && mate.V1 > mate.V0 ? (mate.V0, mate.V1) : (mate.V0, mate.V0);
 
     /// <summary>
     /// A member list entry's count under the squad size multiplier (section 5.1): times it, at least 1, unless the template opts out.
@@ -269,6 +292,11 @@ public static class SquadFactory
     }
 
     /// <summary>
+    /// An entry's weight in <see cref="WeightedPick"/>: v0, 0 counting as 100.
+    /// </summary>
+    public static int PickWeight(RecordLink entry) => entry.V0 == 0 ? 100 : entry.V0;
+
+    /// <summary>
     /// The generic weighted pick (section 6.1): weight v0 with 0 meaning 100, gated entries and non-positive weights skipped; a single candidate
     /// needs no roll.
     /// </summary>
@@ -277,7 +305,7 @@ public static class SquadFactory
         var candidates = new List<(string Id, int Weight)>();
         foreach (var e in list)
         {
-            int w = e.V0 == 0 ? 100 : e.V0;
+            int w = PickWeight(e);
             if (w > 0 && !gated(e.Id)) candidates.Add((e.Id, w));
         }
         if (candidates.Count == 0) return null;

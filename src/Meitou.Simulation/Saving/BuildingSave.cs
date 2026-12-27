@@ -45,6 +45,36 @@ public static class BuildingSave
     /// </summary>
     public const string ShopSignKey = "meitou shop sign";
 
+    /// <summary>
+    /// Serialized last-activity Unix timestamps for a shop counter's buy orders (<see cref="BuildSite.ShopOrderTimes"/>).
+    /// </summary>
+    public const string ShopOrderTimesKey = "meitou shop order times";
+
+    /// <summary>
+    /// Unix seconds stored as decimal text to outlive the 32-bit GAMESTATE_BUILDING integer range.
+    /// </summary>
+    const string ExpiryKey = "meitou site expiry";
+
+    /// <summary>
+    /// Earlier servers saved a deadline only for campfires.
+    /// </summary>
+    const string FormerExpiryKey = "meitou campfire expiry";
+
+    /// <summary>
+    /// In-game hour deadline (<see cref="BuildSite.ExpiryGameHours"/>) stored as invariant decimal text to keep full double precision.
+    /// </summary>
+    const string ExpiryHoursKey = "meitou site expiry hours";
+
+    /// <summary>
+    /// A hibernated building (<see cref="BuildSite.Hibernated"/>), written only when hibernated so normal saves add no keys.
+    /// </summary>
+    public const string HibernatedKey = "meitou hibernated";
+
+    /// <summary>
+    /// Exact saved Y coordinate of a hibernated building (<see cref="BuildSite.Hibernated"/>), written only when hibernated.
+    /// </summary>
+    public const string HibernatedYKey = "meitou hibernated y";
+
     #region Shared
 
     /// <summary>
@@ -85,7 +115,7 @@ public static class BuildingSave
     /// <summary>
     /// Meitou's key on a GAMESTATE_BUILDING placed as an admin town expansion site (<see cref="BuildSite.TownBuilt"/>).
     /// </summary>
-    const string TownBuiltKey = "meitou town built";
+    internal const string TownBuiltKey = "meitou town built";
     /// <summary>
     /// Meitou's key on a <see cref="BuildSite.TownBuilt"/> GAMESTATE_BUILDING naming the static town site it expands.
     /// </summary>
@@ -107,7 +137,7 @@ public static class BuildingSave
 
     /// <summary>
     /// Reserves the ids of every <c>-zone&lt;X&gt;.&lt;Y&gt;-INGAME</c> building of the save (generated interiors share the pattern) and reads the
-    /// player faction's into the world's registry, in zone and list order. Returns how many sites it made.
+    /// player faction's into the world's registry, by zone and then by id. Returns how many sites it made.
     /// </summary>
     public static int Read(SaveGame save, World world, GameDatabase db, string playerFactionId, int playerIndex, PopulationData? population = null)
     {
@@ -140,7 +170,8 @@ public static class BuildingSave
         {
             if (zone.BuildingList is not { } list) continue;
 
-            foreach (var instance in list.Instances)
+            // A loaded zone makes its buildings in the string order of their ids (FUN_14036d7e0, an ordered map; docs/game/factions-squads-towns.md).
+            foreach (var instance in list.Instances.OrderBy(i => i.Id, StringComparer.Ordinal))
             {
                 if (instance.IsRemoved || IsStaleCopy(save, zone, instance)
                     || !states.TryGetValue(BuildingKey.Of(zone.Coordinate, instance.Id), out var state)
@@ -211,7 +242,7 @@ public static class BuildingSave
     /// Resolves the static town site index of a saved <see cref="BuildSite.TownBuilt"/> site from <see cref="TownSiteKey"/>, falling back to the
     /// nearest static town in <paramref name="population"/>.
     /// </summary>
-    static int ResolveTownSite(FcsRecord state, Vector3 position, PopulationData? population)
+    internal static int ResolveTownSite(FcsRecord state, Vector3 position, PopulationData? population)
     {
         if (population is null) return -1;
 
@@ -255,7 +286,12 @@ public static class BuildingSave
         float target = data.Target;
         bool complete = state.Bools.GetValueOrDefault("is complete", true);   // absent means complete
         bool townBuilt = state.Bools.GetValueOrDefault(TownBuiltKey);
-        float y = state.Floats.TryGetValue("world Y pos", out float absolute) ? absolute : position.Y;
+        string? deadline = state.Strings.GetValueOrDefault(ExpiryKey) ?? state.Strings.GetValueOrDefault(FormerExpiryKey);
+        string? deadlineHours = state.Strings.GetValueOrDefault(ExpiryHoursKey);
+        bool hibernated = state.Bools.GetValueOrDefault(HibernatedKey);
+        float y = hibernated && state.Floats.TryGetValue(HibernatedYKey, out float hibY)
+            ? hibY
+            : state.Floats.TryGetValue("world Y pos", out float absolute) ? absolute : position.Y;
         return new BuildSite
         {
             Id = id,
@@ -269,6 +305,12 @@ public static class BuildingSave
             Outside = links.Parent is not null
                 && (state.Ints.TryGetValue("flags", out int flags) ? (flags & 1) != 0 : state.Bools.GetValueOrDefault("is outside")),
             MountedOn = links.MountedOn,
+            Hibernated = hibernated,
+            ExpiryUnixSeconds = long.TryParse(deadline, out long expiry) && expiry > 0 ? expiry : 0,
+            ExpiryGameHours = double.TryParse(deadlineHours, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double expiryHours) && double.IsFinite(expiryHours) && expiryHours > 0
+                ? expiryHours
+                : 0,
             Town = townBuilt ? 0 : links.Town,
             ForeignTown = townBuilt ? Hand.NoTown : links.ForeignTown,
             InNoTown = townBuilt || links.InNoTown,
@@ -290,6 +332,7 @@ public static class BuildingSave
                 ? Data.Gameplay.AccessTier.Public : Data.Gameplay.AccessTier.Private),
             TradeAccess = ReadAccessTier(state, "meitou trade access", Data.Gameplay.AccessTier.Public),
             ShopSign = state.Strings.GetValueOrDefault(ShopSignKey) is { Length: > 0 } sign ? sign : null,
+            ShopOrderTimes = state.Strings.GetValueOrDefault(ShopOrderTimesKey) is { Length: > 0 } orderTimes ? orderTimes : null,
         };
     }
 
@@ -536,12 +579,18 @@ public static class BuildingSave
             // template's `is public`; `override` is read only for the player's own state and only when present.
             town.Public = player ? state.Bools.GetValueOrDefault("public") : templatePublic;
             if (player)
+            {
                 town.TradeVisibility = state.Ints.TryGetValue("meitou trade visibility", out int visRaw)
                     && Enum.IsDefined((OutpostTradeVisibility)visRaw)
                     ? (OutpostTradeVisibility)visRaw
                     : state.Bools.GetValueOrDefault("meitou trade allies only")
                         ? OutpostTradeVisibility.AlliesOnly
                         : OutpostTradeVisibility.Everyone;
+                town.AllyBuildAccess = state.Ints.TryGetValue("meitou ally build access", out int buildRaw)
+                    && Enum.IsDefined((OutpostBuildAccess)buildRaw)
+                    ? (OutpostBuildAccess)buildRaw
+                    : OutpostBuildAccess.Off;
+            }
             if (player && state.Floats.TryGetValue("override", out float radius)) town.Override = radius;
             else if (player && state.Ints.TryGetValue("override", out int oldRadius)) town.Override = oldRadius;   // earlier Meitou builds wrote an integer
 
@@ -833,7 +882,7 @@ public static class BuildingSave
     /// <summary>
     /// Writes <see cref="TownSiteKey"/> when <paramref name="site"/> is a <see cref="BuildSite.TownBuilt"/> site referencing a live static town.
     /// </summary>
-    static void WriteTownSiteKey(World world, BuildSite site, FcsRecord state)
+    internal static void WriteTownSiteKey(World world, BuildSite site, FcsRecord state)
     {
         if (!site.TownBuilt || site.TownSiteIndex < 0) return;
         if (world.SystemOf<PopulationSystem>()?.Data is not { } data || (uint)site.TownSiteIndex >= (uint)data.Sites.Count) return;
@@ -998,6 +1047,25 @@ public static class BuildingSave
         else state.Ints.Remove("meitou trade access");
         if (site.ShopSign is { } sign) state.Strings[ShopSignKey] = sign;
         else state.Strings.Remove(ShopSignKey);
+        if (site.ShopOrderTimes is { Length: > 0 } orderTimes) state.Strings[ShopOrderTimesKey] = orderTimes;
+        else state.Strings.Remove(ShopOrderTimesKey);
+        state.Strings.Remove(FormerExpiryKey);
+        if (site.ExpiryUnixSeconds > 0) state.Strings[ExpiryKey] = site.ExpiryUnixSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else state.Strings.Remove(ExpiryKey);
+        if (site.ExpiryGameHours > 0 && double.IsFinite(site.ExpiryGameHours))
+            state.Strings[ExpiryHoursKey] = site.ExpiryGameHours.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        else state.Strings.Remove(ExpiryHoursKey);
+
+        if (site.Hibernated)
+        {
+            state.Bools[HibernatedKey] = true;
+            state.Floats[HibernatedYKey] = site.Position.Y;
+        }
+        else
+        {
+            state.Bools.Remove(HibernatedKey);
+            state.Floats.Remove(HibernatedYKey);
+        }
         if (site.TownBuilt)
         {
             state.Bools[TownBuiltKey] = true;
@@ -1100,6 +1168,8 @@ public static class BuildingSave
         else state.Bools.Remove("meitou trade allies only");
         if (town.TradeVisibility != OutpostTradeVisibility.Everyone) state.Ints["meitou trade visibility"] = (int)town.TradeVisibility;
         else state.Ints.Remove("meitou trade visibility");
+        if (town.AllyBuildAccess != OutpostBuildAccess.Off) state.Ints["meitou ally build access"] = (int)town.AllyBuildAccess;
+        else state.Ints.Remove("meitou ally build access");
         hand.Write(state, "hand");
         state.Strings["faction"] = playerFactionId;
         state.Strings["instance"] = instanceId;

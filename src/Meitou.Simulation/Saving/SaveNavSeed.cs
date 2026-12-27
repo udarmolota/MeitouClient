@@ -77,12 +77,14 @@ public static class SaveNavSeed
 
         foreach (var town in reg.Towns)
         {
+            if (reg.IsTownHibernated(town.Number)) continue;
             towns.Add(new FoliageTown(new Vector2(town.Position.X, town.Position.Z), outpostRange, Owned: true));
             if (town.SaveTemplate is not null && town.SaveInstance is { Length: > 0 } instance) townInstances.Add(instance);
         }
 
         foreach (var site in reg.All)
         {
+            if (site.Hibernated) continue;
             var build = BuildDataOf(data.Db, site.Record, buildCache);
             if (build is null || build.PathMode == 0 || !site.Complete && build.BuildThreshold != 0) continue;
 
@@ -221,7 +223,8 @@ public static class SaveNavSeed
             if (b.Resolved is null || b.LevelState is null) continue;
 
             if (states.GetValueOrDefault(b.Key) is { } saved && saved.Strings.TryGetValue(ResidentRuins.InteriorKey, out string? interior))
-                RecordRelay(relaid, b, interior, saved.Strings.GetValueOrDefault(ResidentRuins.ExteriorKey, ""));
+                RecordRelay(relaid, b, EditedLayouts.Kept(b.LayoutName(exterior: false), interior),
+                    EditedLayouts.Kept(b.LayoutName(exterior: true), saved.Strings.GetValueOrDefault(ResidentRuins.ExteriorKey, "")));
             else if (savedZones.Contains(b.Zone) && !IsPlayerSaved(data, b, states, playerIndex)
                 && FixtureRegistry.TryResidentLayout(resident, b, out var fallback) && b.InteriorLayouts.Contains(fallback.Interior))
                 RecordRelay(relaid, b, fallback.Interior, fallback.Exterior);

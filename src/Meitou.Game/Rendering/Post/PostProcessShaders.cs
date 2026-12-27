@@ -155,7 +155,8 @@ static class PostProcessShaders
         in vec2 vUv;
         out vec4 fragColour;
         uniform sampler2D uDepth;
-        uniform sampler2D uMask;            // the scene colour at the render size, whose alpha is 1 on characters (unbound with uCharacterOccluder 1)
+        uniform sampler2D uOccluders;       // the taps' own depth at half size (SsaoOccluders): the view depth, negative on a character's pixel
+        uniform vec2 uOccluderSize;         // its size
         uniform float uCharacterOccluder;   // how much a character counts as an occluder of what is round it (1: as anything else)
         uniform vec2 uTan;      // tan(fov/2) * aspect, tan(fov/2)
         uniform vec2 uNearFar;  // of the scene depth
@@ -198,7 +199,16 @@ static class PostProcessShaders
             vec2 uv = (vec2(t) + 0.5) / uSize;
             return vec3((uv * 2.0 - 1.0) * uTan * z, -z);
         }
-        vec3 viewPos(vec2 uv) { return viewPosAt(ivec2(floor(uv * uSize))); }
+
+        // An occluder at uv, from the half-size map: its place is that of the depth texel the map kept.
+        vec3 occluderAt(vec2 uv, out bool character)
+        {
+            vec2 t = clamp(floor(uv * uOccluderSize), vec2(0.0), uOccluderSize - 1.0);
+            float kept = texelFetch(uOccluders, ivec2(t), 0).r, z = abs(kept);
+            vec2 at = (floor((t + 0.5) * uSize / uOccluderSize) + 0.5) / uSize;
+            character = kept < 0.0;
+            return vec3((at * 2.0 - 1.0) * uTan * z, -z);
+        }
 
         // Contact shadows (docs/render-post.md "Contact shadows"): how much of the sun the depth hides from a point, 0 none to 1. The ray to the sun is walked on
         // the screen a pixel at a time (two when it is longer than the steps; past twice the steps it is cut short), its depth exact at each pixel (1 / depth is
@@ -287,11 +297,12 @@ static class PostProcessShaders
                 float t = (float(i) + 0.5) / float(N);
                 float a = spin + float(i) * 2.399963;
                 vec2 uv = vUv + vec2(cos(a), sin(a)) * radiusUv * t;
-                vec3 v = viewPos(uv) - p;
+                bool character;
+                vec3 v = occluderAt(uv, character) - p;
                 float len = length(v);
                 float vn = dot(v, n) - bias;
                 float range = 1.0 - smoothstep(radius, 2.0 * radius, len);
-                float occluder = uCharacterOccluder < 1.0 ? mix(1.0, uCharacterOccluder, textureLod(uMask, uv, 0.0).r) : 1.0;
+                float occluder = character ? uCharacterOccluder : 1.0;
                 sum += max(vn, 0.0) / (len * len + 0.05 * radius * radius) * radius * range * occluder;
             }
             float ao = 1.0 - clamp(uStrength * sum / float(N), 0.0, 1.0);
@@ -356,10 +367,10 @@ static class PostProcessShaders
 
     /// <summary>
     /// The placed fog volumes (docs/formats/fogfeatures.md), one pass over the whole scene instead of a term in every world shader. The pixel's
-    /// world offset is rebuilt from the scene depth as SSAO does (none: the sky, at the far clip D), pulled in to
-    /// the water plane where that lies in front (the water writes no depth; its own surface is what the game's G-buffer reads, and the water
-    /// shader used to fog it there). The shader accumulates every volume, farthest first, into (colour, transmittance), which the hardware blends
-    /// as <c>scene * transmittance + colour</c> (blend one, source alpha; alpha of the scene untouched).
+    /// world offset is rebuilt from the scene depth as SSAO does (none: the sky, at the far clip D). The water plane does not count: the game's
+    /// volumes read the G-buffer, which holds no water (drawn after it, queue 81), so over water they run to the ground under it, and to D where
+    /// nothing lies behind it (the ground cut away under a building). The shader accumulates every volume, farthest first, into (colour,
+    /// transmittance), which the hardware blends as <c>scene * transmittance + colour</c> (blend one, source alpha; alpha of the scene untouched).
     /// </summary>
     public static readonly string FogVolumes = "#version 330 core\n" + AtmosphereShaders.Functions + LightShaftShaders.FogVolumeShadow
         + FogVolumeShaders.Functions + """
@@ -385,7 +396,7 @@ static class PostProcessShaders
             if (uWaterY > -1e30 && abs(dir.y) > 1e-6)
             {
                 float tw = (uWaterY - eye.y) / dir.y;
-                if (tw > 0.0 && tw < dist) dist = tw;
+                if (tw > 0.0) fogShadowEnd = tw;
             }
             vec3 add;
             float trans;
@@ -396,8 +407,9 @@ static class PostProcessShaders
 
     /// <summary>
     /// The pixel's ray and distance as the fog volumes and light shafts passes rebuild them, for the passes of <see cref="PostProcess"/>'s merged
-    /// scene layers: the scene depth, else the sky (1e9); pulled in to the water plane where that lies in front (sky false then). The camera comes
-    /// from the light shafts' uniforms (<see cref="LightShaftShaders.Common"/>, set whether the shafts run or not).
+    /// scene layers: the scene depth, else the sky (1e9), in <c>behind</c>, which the fog volumes read as in <see cref="FogVolumes"/>; the result is
+    /// that pulled in to the water plane where it lies in front (sky false then), for the shafts. The half-size texels are matched by both. The
+    /// camera comes from the light shafts' uniforms (<see cref="LightShaftShaders.Common"/>, set whether the shafts run or not).
     /// </summary>
     const string SceneDistance = """
 
@@ -407,7 +419,7 @@ static class PostProcessShaders
         uniform vec2 uFullSize;                 // the render size in pixels
         """ + DepthConvention.Glsl + """
 
-        float sceneDistance(ivec2 p, out vec3 dir, out bool sky, out float waterWeight)
+        float sceneDistance(ivec2 p, out vec3 dir, out bool sky, out float waterWeight, out float behind)
         {
             float d = texelFetch(uNearDepth, p, 0).r;
             vec2 ndc = (vec2(p) + 0.5) / uFullSize * 2.0 - 1.0;
@@ -416,7 +428,8 @@ static class PostProcessShaders
             dir = perZ / len;
             sky = depthIsSky(d);
             waterWeight = 1.0;
-            float dist = sky ? 1e9 : depthViewZ(d, uNearPlanes) * len;
+            behind = sky ? 1e9 : depthViewZ(d, uNearPlanes) * len;
+            float dist = behind;
             if (uWaterY > -1e30 && abs(dir.y) > 1e-6)
             {
                 float tw = (uWaterY - uShaftEye.y) / dir.y;
@@ -451,15 +464,16 @@ static class PostProcessShaders
             ivec2 p = min(ivec2(gl_FragCoord.xy) * 2, ivec2(uFullSize) - 1);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer = vec4(0.0, 0.0, 0.0, 1.0);
             if (uLayers.x > 0.5) layer = shaftLayer((vec2(p) + 0.5) / uFullSize, dir, sky ? uShaftRange.y : dist, sky, waterWeight);
             if (uLayers.y > 0.5)
             {
                 vec3 add;
                 float trans;
-                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
+                fogShadowEnd = dist;
+                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
                 layer = vec4(layer.rgb * trans + add, layer.a * trans);
             }
             fragColour = layer;
@@ -469,8 +483,8 @@ static class PostProcessShaders
     /// <summary>
     /// The fog volumes' sun shadow kept apart (docs/render-shafts.md "Fog shadow after the upscaler"): at half the render size as
     /// <see cref="LayersHalf"/> (each texel the full-size pixel at twice its coordinates), what the shadow changes in the volumes' colour, shadowed
-    /// minus unshadowed (rgb, mostly negative). The merged pass then blends the volumes unshadowed and <see cref="LateFogShadow"/> adds this over the
-    /// upscaler's output.
+    /// minus unshadowed (rgb, mostly negative), and the distance the volumes ran to (alpha). The merged pass then blends the volumes
+    /// unshadowed and <see cref="LateFogShadow"/> adds the shadow over the upscaler's output.
     /// </summary>
     public static readonly string FogShadowHalf = "#version 330 core\n#define FOG_VOLUME_DELTA\n" + AtmosphereShaders.Functions
         + LightShaftShaders.FogVolumeShadow
@@ -483,25 +497,27 @@ static class PostProcessShaders
             ivec2 p = min(ivec2(gl_FragCoord.xy) * 2, ivec2(uFullSize) - 1);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec3 add;
             float trans;
-            fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
-            fragColour = vec4(fogAddLit - add, min(dist, 65000.0));
+            fogShadowEnd = dist;
+            fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
+            fragColour = vec4(fogAddLit - add, min(behind, 65000.0));
         }
         """;
 
     /// <summary>
     /// The depth-aware upsample of <see cref="LayersHalf"/> (needs <see cref="SceneDistance"/> before it): of the four nearest half-size texels,
     /// weighted bilinearly and by how close the distance of the pixel each stands for is to this pixel's (relative difference r, weight e^(−20 r)).
-    /// False where no texel is within 10 % (a thin edge no texel lies on: twigs against the far fog).
+    /// r is the larger of the two distances' of <see cref="SceneDistance"/>: over water the shafts end at the plane, the fog volumes at what lies
+    /// behind it. False where no texel is within 10 % (a thin edge no texel lies on: twigs against the far fog).
     /// </summary>
     const string HalfUpsample = """
 
         uniform sampler2D uLayerHalf;
 
-        bool halfUpsampled(ivec2 p, float dist, out vec4 layer)
+        bool halfUpsampled(ivec2 p, float dist, float behind, out vec4 layer)
         {
             ivec2 size = textureSize(uLayerHalf, 0);
             ivec2 base = p / 2;
@@ -516,9 +532,9 @@ static class PostProcessShaders
                     ivec2 t = min(base + ivec2(i, j), size - 1);
                     vec3 tDir;
                     bool tSky;
-                    float tWaterWeight;
-                    float tDist = sceneDistance(min(t * 2, ivec2(uFullSize) - 1), tDir, tSky, tWaterWeight);
-                    float r = abs(tDist - dist) / max(min(tDist, dist), 1.0);
+                    float tWaterWeight, tBehind;
+                    float tDist = sceneDistance(min(t * 2, ivec2(uFullSize) - 1), tDir, tSky, tWaterWeight, tBehind);
+                    float r = max(abs(tDist - dist) / max(min(tDist, dist), 1.0), abs(tBehind - behind) / max(min(tBehind, behind), 1.0));
                     vec4 v = texelFetch(uLayerHalf, t, 0);
                     bestR = min(bestR, r);
                     float w = b * exp(-20.0 * r);
@@ -547,13 +563,14 @@ static class PostProcessShaders
         uniform sampler2D uLateHistory;
         uniform sampler2D uLateMotion;   // the motion target (rg: this frame's place minus last frame's, in 0..1 units)
 
-        // Upsamples FogShadowHalf using the half-res distance cached in its alpha channel (avoids 4 sceneDistance() calls per render pixel).
-        vec4 lateHalfUpsample(ivec2 p, float dist)
+        // Upsamples FogShadowHalf using the half-res distance cached in its alpha channel (avoids 4 sceneDistance() calls per render pixel): the one
+        // behind the water, which the volumes ran to. Pixels that agree on it agree on the water plane's too, a smooth plane across the picture.
+        vec4 lateHalfUpsample(ivec2 p, float behind)
         {
             ivec2 size = textureSize(uLayerHalf, 0);
             ivec2 base = p / 2;
             vec2 f = vec2(p - base * 2) * 0.5;
-            float d = min(dist, 65000.0);
+            float d = min(behind, 65000.0);
             vec3 sum = vec3(0.0);
             float weights = 0.0;
             for (int j = 0; j < 2; j++)
@@ -585,9 +602,9 @@ static class PostProcessShaders
                 ivec2 q = clamp(ivec2(b) + ivec2(i & 1, i >> 1), ivec2(0), last);
                 vec3 dir;
                 bool sky;
-                float waterWeight;
-                float dist = sceneDistance(q, dir, sky, waterWeight);
-                vec4 v = lateHalfUpsample(q, dist);
+                float waterWeight, behind;
+                float dist = sceneDistance(q, dir, sky, waterWeight, behind);
+                vec4 v = lateHalfUpsample(q, behind);
                 sum += v * (((i & 1) == 0 ? 1.0 - f.x : f.x) * ((i >> 1) == 0 ? 1.0 - f.y : f.y));
                 lo = min(lo, v);
                 hi = max(hi, v);
@@ -657,12 +674,12 @@ static class PostProcessShaders
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer = vec4(0.0, 0.0, 0.0, 1.0);   // scene * a + rgb
             vec4 up = vec4(0.0, 0.0, 0.0, 1.0);
             // Half size, unless no texel near this pixel shows a surface at its distance (a twig against the far fog): then here, at full size.
-            bool fromHalf = (uHalf.x > 0.5 || uHalf.y > 0.5) && halfUpsampled(p, dist, up);
+            bool fromHalf = (uHalf.x > 0.5 || uHalf.y > 0.5) && halfUpsampled(p, dist, behind, up);
             bool shaftsHere = uLayers.x > 0.5 && !(fromHalf && uHalf.x > 0.5), fogHere = uLayers.y > 0.5 && !(fromHalf && uHalf.y > 0.5);
             if (shaftsHere) layer = shaftLayer(vUv, dir, sky ? uShaftRange.y : dist, sky, waterWeight);
             if (fromHalf) layer = uHalf.x > 0.5 ? up : vec4(layer.rgb * up.a + up.rgb, layer.a * up.a);   // the texture's own order: the shafts' first, then the fog
@@ -670,7 +687,8 @@ static class PostProcessShaders
             {
                 vec3 add;
                 float trans;
-                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, dist, add, trans);
+                fogShadowEnd = dist;
+                fogVolumesAccumulate(uFogVolumeEye.xyz, dir, behind, add, trans);
                 layer = vec4(layer.rgb * trans + add, layer.a * trans);
             }
             if (uLayers.z > 0.5) layer *= texture(uAo, vUv).r;
@@ -699,10 +717,10 @@ static class PostProcessShaders
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec3 dir;
             bool sky;
-            float waterWeight;
-            float dist = sceneDistance(p, dir, sky, waterWeight);
+            float waterWeight, behind;
+            float dist = sceneDistance(p, dir, sky, waterWeight, behind);
             vec4 layer;
-            if (!halfUpsampled(p, dist, layer))
+            if (!halfUpsampled(p, dist, behind, layer))
             {
                 gl_FragDepth = 1.0;
                 fragColour = vec4(0.0, 0.0, 0.0, 1.0);
@@ -717,7 +735,7 @@ static class PostProcessShaders
     /// <summary>
     /// Fog shading rate, first pass (<c>fog-vrs</c>, docs/render-post.md "Fog shading rate"): at a quarter of the render size, the distance to the
     /// nearest surface of each 4 x 4 block of pixels (red) and to the farthest (green: 1e9 where the block shows sky), rebuilt from the scene depth
-    /// as the fog pass does (no surface: the sky at 1e9; where the water plane lies in front, the water's).
+    /// (no surface: the sky at 1e9; where the water plane lies in front, the water's, since the water is shaded at this rate too).
     /// </summary>
     public static readonly string FogRateDistance = "#version 330 core\n" + """
 
@@ -1180,16 +1198,26 @@ static class PostProcessShaders
         """;
 
     /// <summary>
-    /// The characters' mask at the occlusion's half size (<see cref="Ssao"/>'s <c>uMask</c>): the scene colour's alpha, which only the characters
-    /// write, read once per pixel into R8. The occlusion's twelve taps read the scene colour itself before, at scattered places: 0.2 ms of L2 traffic
-    /// at 2560 x 1440 (docs/render-post.md).
+    /// The SSAO's occluders at its half size: per pixel one texel of the scene depth as view depth, negative where the scene colour's alpha marks a
+    /// character. The taps read this alone: 2 bytes each in a quarter of the texels, where they read the full-size depth at scattered places and the
+    /// characters' mask beside it. A half float's step is a 2000th of the depth, far under the least height an occluder must rise.
     /// </summary>
-    public const string SsaoMask = """
+    public const string SsaoOccluders = """
         #version 330 core
         in vec2 vUv;
         out vec4 fragColour;
-        uniform sampler2D uScene;
-        void main() { fragColour = vec4(textureLod(uScene, vUv, 0.0).a, 0.0, 0.0, 1.0); }
+        uniform sampler2D uDepth, uScene;   // uScene: unbound with uCharacters 0
+        uniform vec2 uNearFar, uSize;       // the scene depth's planes and size
+        uniform float uCharacters;          // 1: a character was drawn
+        """ + DepthConvention.Glsl + """
+
+        void main()
+        {
+            ivec2 t = ivec2(floor(vUv * uSize));
+            float z = min(depthViewZ(texelFetch(uDepth, t, 0).r, uNearFar), 65000.0);
+            bool character = uCharacters > 0.5 && texelFetch(uScene, t, 0).a > 0.5;
+            fragColour = vec4(character ? -z : z, 0.0, 0.0, 1.0);
+        }
         """;
 
     /// <summary>
@@ -1252,7 +1280,8 @@ static class PostProcessShaders
                 for (int x = 0; x < 4; x++)
                 {
                     vec2 uv = vUv + (vec2(x, y) - 1.5) * 0.25 * uCell;
-                    sum += max(dot(texture(uScene, uv).rgb, vec3(0.299, 0.587, 0.114)), 0.0001);
+                    float lum = dot(texture(uScene, uv).rgb, vec3(0.299, 0.587, 0.114));
+                    sum += isnan(lum) || isinf(lum) ? 0.0001 : clamp(lum, 0.0001, 65000.0);
                 }
             fragColour = vec4(sum / 16.0, 0.0, 0.0, 1.0);
         }
@@ -1272,10 +1301,13 @@ static class PostProcessShaders
         void main()
         {
             float mean = textureLod(uLuminance, vec2(0.5), uLevel).r;
-            float last = texture(uLast, vec2(0.5)).r;
+            if (isnan(mean) || isinf(mean)) mean = uBand.x;
+            vec2 lastRg = texture(uLast, vec2(0.5)).rg;
+            float last = isnan(lastRg.r) || isinf(lastRg.r) ? mean : lastRg.r;
+            float lastG = isnan(lastRg.g) || isinf(lastRg.g) ? mean : lastRg.g;
             float adapted = mix(last, mean, uBlend);
             // G: the same smoothing of the mean without the band (Meitou's night grading reads it; equal to the mean when the blend is 1)
-            float smoothMean = mix(texture(uLast, vec2(0.5)).g, mean, uBlend);
+            float smoothMean = mix(lastG, mean, uBlend);
             adapted = clamp(adapted, uBand.x, max(uBand.x, uBand.y));
 
             // Adaptive exposure: the target is the band's own above its minimum, the mean scaled under it; smoothed towards, not clamped after.
@@ -1307,11 +1339,15 @@ static class PostProcessShaders
             for (int j = 0; j < 4; j++)
                 for (int i = 0; i < 4; i++)
                 {
-                    vec3 c = pow(max(texelFetch(uScene, clamp(2 * p - 1 + ivec2(i, j), ivec2(0), last), 0).rgb, 0.0), vec3(2.2));
+                    vec3 s = texelFetch(uScene, clamp(2 * p - 1 + ivec2(i, j), ivec2(0), last), 0).rgb;
+                    if (any(isnan(s)) || any(isinf(s)))
+                        s = vec3(isnan(s.r) || isinf(s.r) ? 0.0 : s.r, isnan(s.g) || isinf(s.g) ? 0.0 : s.g, isnan(s.b) || isinf(s.b) ? 0.0 : s.b);
+                    vec3 c = pow(clamp(s, 0.0, 65000.0), vec3(2.2));
                     if (uFirefly > 0.0)
                     {
-                        float r = dot(c, vec3(0.2126, 0.7152, 0.0722)) / uFirefly, r2 = r * r;
-                        c *= inversesqrt(sqrt(1.0 + r2 * r2));
+                        float r = dot(c, vec3(0.2126, 0.7152, 0.0722)) / uFirefly;
+                        if (r > 1000.0) c *= 1.0 / r;
+                        else { float r2 = r * r; c *= inversesqrt(sqrt(1.0 + r2 * r2)); }
                     }
                     sum += c;
                 }
@@ -1507,16 +1543,28 @@ static class PostProcessShaders
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y) - 0.5;
         }
 
+        vec3 finite3(vec3 v)
+        {
+            if (any(isnan(v)) || any(isinf(v)))
+                return vec3(isnan(v.r) || isinf(v.r) ? 0.0 : v.r, isnan(v.g) || isinf(v.g) ? 0.0 : v.g, isnan(v.b) || isinf(v.b) ? 0.0 : v.b);
+            return v;
+        }
+
         void main()
         {
             float exposure = uExposure;
             vec2 adapted = uAuto != 0 ? texture(uAdapted, vec2(0.5)).rg : vec2(1.0);   // the clamped adapted luminance, the smoothed mean
-            if (uAuto != 0) exposure *= max(EXPOSURE_KEY / adapted.r, 0.001);   // Kenshi's exposure: key over the adapted luminance
-            vec3 raw = max(uSharpen > 0.0 && uSceneSize.x <= 0.0 ? sharpened(vUv) : sceneAt(vUv), 0.0);
+            if (uAuto != 0)
+            {
+                if (isnan(adapted.r) || isinf(adapted.r) || adapted.r <= 0.0) adapted.r = EXPOSURE_KEY;
+                if (isnan(adapted.g) || isinf(adapted.g) || adapted.g <= 0.0) adapted.g = adapted.r;
+                exposure *= max(EXPOSURE_KEY / adapted.r, 0.001);   // Kenshi's exposure: key over the adapted luminance
+            }
+            vec3 raw = max(finite3(uSharpen > 0.0 && uSceneSize.x <= 0.0 ? sharpened(vUv) : sceneAt(vUv)), 0.0);
             float fire = fireShare(raw);
             // The bloom mixed in, not added: that share of every pixel's light moves into its neighbourhood, so a uniform image stays itself. In linear
             // light, before the exposure (a scale, which commutes with the gamma), then back to the scene's gamma.
-            if (uBloomStrength > 0.0) raw = pow(mix(pow(raw, vec3(2.2)), max(bloomAt(vUv), 0.0), uBloomStrength), vec3(1.0 / 2.2));
+            if (uBloomStrength > 0.0) raw = pow(mix(pow(raw, vec3(2.2)), max(finite3(bloomAt(vUv)), 0.0), uBloomStrength), vec3(1.0 / 2.2));
             vec3 c = raw * exposure * uBalance;
             float ao = texture(uAo, vUv).r;
             if (uUseAo != 0) c *= ao;

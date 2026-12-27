@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Meitou.Simulation.Factions;
 
 namespace Meitou.Simulation;
@@ -36,6 +37,11 @@ sealed class OfflineProtection
     readonly List<int> _slots = [];
 
     /// <summary>
+    /// The slots suspended in the tick before (<see cref="Changes"/>).
+    /// </summary>
+    readonly List<int> _before = [];
+
+    /// <summary>
     /// Whether to suspend offline characters and bases.
     /// </summary>
     bool _freeze;
@@ -44,6 +50,16 @@ sealed class OfflineProtection
     /// Whether to protect offline towns from hostile campaigns.
     /// </summary>
     bool _noRaids;
+
+    /// <summary>
+    /// Whether to stop NPCs from breaking into offline factions' buildings, gates or walls (<see cref="ServerScaling.NoOfflineBreakIns"/>).
+    /// </summary>
+    bool _noBreakIns;
+
+    /// <summary>
+    /// Whether to block war declarations against offline human factions (<see cref="ServerScaling.NoOfflineWar"/>).
+    /// </summary>
+    bool _noWar;
 
     /// <summary>
     /// Whether an offline clan's locked cages let other clans' player characters out (<see cref="ServerScaling.OfflineCagesOpen"/>).
@@ -56,9 +72,20 @@ sealed class OfflineProtection
     public int Suspended { get; private set; }
 
     /// <summary>
+    /// How many times other characters were suspended than in the tick before: a pass waiting for a character to be in the world runs again when this
+    /// has changed, as at a spawn (<see cref="CharacterTable.Spawns"/>).
+    /// </summary>
+    internal long Changes { get; private set; }
+
+    /// <summary>
     /// Whether the owner and its property are suspended.
     /// </summary>
     public bool Frozen(int owner) => _freeze && _offline.Contains(owner);
+
+    /// <summary>
+    /// Factions whose sites are suspended, for comparing cached grid membership. Empty when offline simulation continues.
+    /// </summary>
+    internal IReadOnlyCollection<int> FrozenOwners => _freeze ? _offline : Array.Empty<int>();
 
     /// <summary>
     /// Whether <paramref name="seat"/> is a remote one that has not confirmed its starter yet (<see cref="Player.PlayerSeat.Starter"/>), or plays
@@ -74,20 +101,46 @@ sealed class OfflineProtection
     public static bool Held(Player.PlayerSeat seat) => seat.Id > 0 && !seat.Starter.IsNone;
 
     /// <summary>
-    /// Whether a machine belongs to a suspended base (an inn-rented bed or chest follows its tenant's online presence instead of its landlord's).
+    /// Whether a machine stands in a hibernated building or belongs to a suspended base (an inn-rented bed or chest follows its tenant's
+    /// online presence instead of its landlord's).
     /// </summary>
-    public bool FrozenSite(World world, string id)
+    public bool FrozenSite(World world, string id) =>
+        (_freeze || world.Buildings.HasHibernated) && FrozenSite(world, id, world.Buildings.Find(id));
+
+    /// <summary>
+    /// <see cref="FrozenSite(World, string)"/> with the registry's site of <paramref name="id"/> already looked up (null: the registry has none).
+    /// </summary>
+    internal bool FrozenSite(World world, string id, Construction.BuildSite? registered)
     {
+        if (registered is { Hibernated: true }) return true;
         if (!_freeze) return false;
         if (world.Players.InnRentals.TenantOfSite(id) is >= 0 and var tenant) return Frozen(tenant);
 
-        return world.Buildings.Find(id) is { } site && Frozen(site.Owner);
+        return registered is not null && Frozen(registered.Owner);
     }
 
     /// <summary>
     /// Whether hostile campaigns must leave the owner alone.
     /// </summary>
     public bool RaidBlocked(int owner) => _noRaids && _offline.Contains(owner);
+
+    /// <summary>
+    /// Whether NPCs must not break into an offline faction's buildings, gates or walls (<see cref="ServerScaling.NoOfflineBreakIns"/>).
+    /// </summary>
+    public bool BreakInBlocked(int owner) => _noBreakIns && _offline.Contains(owner);
+
+    /// <summary>
+    /// Whether <paramref name="owner"/>'s buildings, gates or walls are protected from <paramref name="actor"/>: frozen
+    /// (<see cref="Frozen"/>), or an NPC facing an offline faction under <see cref="BreakInBlocked"/>.
+    /// </summary>
+    public bool StructureProtected(int owner, CharacterCold actor) =>
+        Frozen(owner) || !actor.IsPlayer && BreakInBlocked(owner);
+
+    /// <summary>
+    /// Whether war declarations and unprovoked attacks must leave the offline faction at <paramref name="owner"/> alone
+    /// (<see cref="ServerScaling.NoOfflineWar"/>).
+    /// </summary>
+    public bool WarBlocked(int owner) => _noWar && _offline.Contains(owner);
 
     /// <summary>
     /// Whether the locked cage, pole or peeler of <paramref name="owner"/> lets <paramref name="prisoner"/> out
@@ -104,14 +157,29 @@ sealed class OfflineProtection
     {
         _freeze = world.Settings.Server?.FreezeOffline == true;
         _noRaids = world.Settings.Server?.NoOfflineRaids == true;
+        _noBreakIns = world.Settings.Server?.NoOfflineBreakIns == true;
+        _noWar = world.Settings.Server?.NoOfflineWar == true;
         _cagesOpen = world.Settings.Server?.OfflineCagesOpen == true;
         FindHeld(world);
-        if (_freeze || _noRaids || _cagesOpen) FindOffline(world);
+        if (_freeze || _noRaids || _noBreakIns || _noWar || _cagesOpen) FindOffline(world);
 
         if (_held.Count > 0 || _heldCharacters.Count > 0 || _freeze && _offline.Count > 0 || world.Departures.Any)
             Suspend(world.Characters, world.TickSeconds);
 
         Suspended = _slots.Count;
+        CountChange();
+    }
+
+    /// <summary>
+    /// Counts this tick into <see cref="Changes"/> when it suspends other slots than the last one.
+    /// </summary>
+    void CountChange()
+    {
+        if (CollectionsMarshal.AsSpan(_slots).SequenceEqual(CollectionsMarshal.AsSpan(_before))) return;
+
+        Changes++;
+        _before.Clear();
+        _before.AddRange(_slots);
     }
 
     /// <summary>

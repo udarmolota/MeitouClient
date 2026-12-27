@@ -1,4 +1,9 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Meitou.Data;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
@@ -127,6 +132,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     bool _sweep;
 
     /// <summary>
+    /// Whether <see cref="WarmForPlay"/> has already pre-populated building, town-index and power caches behind the loading screen.
+    /// </summary>
+    bool _warmedForPlay;
+
+    /// <summary>
     /// A production system on the game data (the resource nodes, when given, for the mines).
     /// </summary>
     public ProductionSystem(GameDatabase db, GameConstants constants, BodyOptions options, ItemFactory items, BiomeMap? biomes,
@@ -189,6 +199,103 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     public MachineData? Data(string record) =>
         _machineData.GetOrAdd(record, static (id, db) => db.Find(id) is { Type: FcsRecordType.Building } r ? MachineData.From(db, r) : null, _db);
 
+    /// <summary>
+    /// Private power-tick methods pre-compiled during <see cref="WarmForPlay"/> so first town grid activation avoids Tier-0 JIT spikes.
+    /// </summary>
+    static readonly HashSet<string> WarmPowerMethods = new(StringComparer.Ordinal)
+    {
+        "PowerTick", "FormGrids", "CountOccupants", "JoinGrids", "FindGridRows", "GridRowOf", "KnownPowerTown", "KnownGrid",
+        "PowerModeOf", "RegisterInGrid", "JoinGridStatePass", "JoinGridState", "ShareOneTown", "NpcGeneration", "Share", "ConsumerOrder",
+        "ShareOut", "TopUpFromBatteries", "RecordPseudoGrants", "ChargeFromSurplus", "ChargeBatteries", "BurnGenerators", "PowerStatePass",
+        "PowerState", "GridFlows", "PanelPower", "Wanted", "Users", "Satisfaction", "Efficiency", "TownHasPower", "HasPower", "Output",
+        "Capacity", "Rated", "NpcOutput", "NpcOutputNow", "FillNpcDraws", "LayoutOutput", "AddTownlessDraws",
+    };
+
+    /// <summary>
+    /// Pre-warms read-only <see cref="MachineData"/>, town index, level power parts, wind rotors, townless-grid caches and power-sharing JIT paths
+    /// behind the loading screen so live travel town registrations never incur first-use database scans or cold JIT spikes.
+    /// </summary>
+    internal void WarmForPlay(World world)
+    {
+        if (_warmedForPlay) return;
+        _warmedForPlay = true;
+
+        foreach (var r in _db.OfType(FcsRecordType.Building)) Data(r.StringId);
+        if (_towns is { } data)
+        {
+            TownBuildingIndex();
+            var parts = LevelParts;
+            foreach (var site in data.Sites)
+            {
+                _ = parts.Draws(site);
+                foreach (var (b, own, pieces) in parts.Generators(site))
+                {
+                    if (own && Data(b.BuildingId) is { IsWind: true }) Rotor(b.Key, b.BuildingId, b.Position);
+                    foreach (var piece in pieces)
+                        if (Data(piece.RecordId) is { IsWind: true }) Rotor(piece.Id, piece.RecordId, piece.Position);
+                }
+            }
+
+            _townLayout = TownLayout(world);
+            TownlessByGrid(world);
+            if (data.Sites.Count > 0) _ = _resources.Yield(1, data.Sites[0].Position);
+        }
+
+        WarmPowerPaths();
+    }
+
+    /// <summary>
+    /// Pre-compiles power-frame methods and exercises scratch-list sorting and grant dictionaries without leaving persistent state.
+    /// </summary>
+    void WarmPowerPaths()
+    {
+        foreach (var method in typeof(ProductionSystem).GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic))
+        {
+            if (!method.IsGenericMethodDefinition && WarmPowerMethods.Contains(method.Name))
+                RuntimeHelpers.PrepareMethod(method.MethodHandle);
+        }
+
+        const int dummyGrid = int.MinValue;
+        const string dummyKey = "";
+        bool hadPower = _townPower.TryGetValue(dummyGrid, out var prevPower);
+        bool hadSupply = _townSupply.TryGetValue(dummyGrid, out var prevSupply);
+        bool hadMode = _batteryMode.TryGetValue(dummyGrid, out bool prevMode);
+        bool hadGrant = _pseudoGrants.TryGetValue(dummyKey, out var prevGrant);
+        bool hadDemand1 = _pseudoByDemand.TryGetValue((dummyGrid, 1f), out float prevDemand1);
+        bool hadDemand2 = _pseudoByDemand.TryGetValue((dummyGrid, 2f), out float prevDemand2);
+
+        _npcDrawScratch.Add(new PseudoDraw(dummyKey, 1f, true));
+        _npcDrawScratch.Add(new PseudoDraw(dummyKey, 2f, false));
+        var order = ConsumerOrder(_shareConsumers, _npcDrawScratch);
+        float supply = 1;
+        int @short = ShareOut(order, ref supply);
+        float bat = 1;
+        TopUpFromBatteries(order, ref bat, @short);
+        RecordPseudoGrants(dummyGrid, _npcDrawScratch);
+        _npcDrawScratch.Clear();
+        _npcSort.Clear();
+        _shareOrder.Clear();
+
+        if (hadGrant) _pseudoGrants[dummyKey] = prevGrant;
+        else _pseudoGrants.Remove(dummyKey);
+        if (hadDemand1) _pseudoByDemand[(dummyGrid, 1f)] = prevDemand1;
+        else _pseudoByDemand.Remove((dummyGrid, 1f));
+        if (hadDemand2) _pseudoByDemand[(dummyGrid, 2f)] = prevDemand2;
+        else _pseudoByDemand.Remove((dummyGrid, 2f));
+
+        _townPower[dummyGrid] = default;
+        if (hadPower) _townPower[dummyGrid] = prevPower;
+        else _townPower.Remove(dummyGrid);
+
+        _townSupply[dummyGrid] = default;
+        if (hadSupply) _townSupply[dummyGrid] = prevSupply;
+        else _townSupply.Remove(dummyGrid);
+
+        _batteryMode[dummyGrid] = false;
+        if (hadMode) _batteryMode[dummyGrid] = prevMode;
+        else _batteryMode.Remove(dummyGrid);
+    }
+
     #endregion
 
     #region Machines
@@ -212,6 +319,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <see cref="SlowWorld"/> reuses its arrival answer without running <see cref="UseNodeMarker"/> and <see cref="SameRoom"/> twice.
     /// </summary>
     (long Tick, Vector3 Position, ushort MoveFlag, string? Site, bool Result)[] _atSiteCache = [];
+
+    /// <summary>
+    /// Successful use-node arrivals that remain valid for a stationary operator across ticks.
+    /// </summary>
+    readonly OperatorArrivals _arrivals = new();
 
     /// <summary>
     /// Makes the machine of a complete site (empty, a farm freshly planted) unless it has one; <paramref name="world"/> seeds the planting.
@@ -245,8 +357,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                 : data.IsFurnace ? FurnaceGrid() : null,
             Farm = data.Farm is { } fd ? new FarmState(FarmLayout.Count(fd)) : null,
             Craft = data.IsCrafting ? new CraftState() : null,
-            // the constructor FUN_1402a3750 starts a production building at 2 (not saved, so a load does too)
-            Status = (byte)(data.IsProducer ? 2 : 0),
+            // the constructor FUN_1402a3750 starts a production building at 2 (not saved, so a load does too); with no output nothing sets it to
+            // another (operate FUN_140298700)
+            Status = (byte)(data.IsProducer || data.IsProductless ? 2 : 0),
         };
         var p = site.Position;
         if (data.Farm is { } farm)
@@ -258,7 +371,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             float fertility = _resources.Value(MachineData.GroundResource, p.X, p.Y, p.Z);
             if (fertility == 0 && !world.Players.IsPlayed(site.Owner)) fertility = 0.5f;
             m.Yield = farm.FertilityFactor(fertility);
-            m.Indoors = IsIndoors(data, site);   // the power tick keeps it
+            SetCover(world, m, site);   // the power tick keeps it
             m.CropMatch = _resources.CropMatch(farm, p.X, p.Z, InBuilding(data, site));
             m.WaterRate = farm.ConsumptionRate / MachineData.DaySeconds * _resources.WaterUsage(p.X, p.Z);
             Replant(world, m);
@@ -276,8 +389,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
-    /// Machines follow the sites: a complete player site gets one, and so does an unfinished fuel generator or battery (<see cref="Unfinished"/>);
-    /// a gone site loses its own (items dropped where it stood).
+    /// Machines follow the sites: a complete player site gets one, and so do an unfinished fuel generator or battery (<see cref="Unfinished"/>) and
+    /// a town's own power building (<see cref="GetsMachine"/>); a gone site loses its own (items dropped where it stood).
     /// </summary>
     void Sync(World world)
     {
@@ -287,8 +400,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         {
             foreach (var site in reg.All)
             {
-                if (world.Players.IsPlayed(site.Owner) && site.WallParent is null && world.Machines.Find(site.Id) is null
-                    && Data(site.Record) is { } data)
+                if (site.WallParent is null && world.Machines.Find(site.Id) is null && Data(site.Record) is { } data
+                    && GetsMachine(world, site, data))
                 {
                     if (site.Complete) Ensure(world, site);
                     else if (PanelsUnfinished(data)) Unfinished(world, site);
@@ -324,6 +437,16 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             _sweep = true;
         }
     }
+
+    /// <summary>
+    /// Whether a site gets a machine without anybody using it: a human faction's always; one the level editor placed as a town's
+    /// (<see cref="BuildSite.TownBuilt"/>) when it is part of the power frame, which registers a building whatever its owner (the power switch
+    /// <c>FUN_1402973f0</c> and the registration <c>FUN_14092da80</c>, <b>Verified</b>). A town's consumer that holds goods is left out (engine
+    /// choice: the theft rules know the level data's town machines only, so its goods would be free to take).
+    /// </summary>
+    internal static bool GetsMachine(World world, BuildSite site, MachineData data) =>
+        world.Players.IsPlayed(site.Owner)
+        || site.TownBuilt && (data.IsGenerator || data.IsBattery || data.IsConsumer && !data.OpensInventory);
 
     /// <summary>
     /// The machines whose site now stands as another building (not a rock), with that site, and the machines whose site is gone
@@ -398,8 +521,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// The machine of a building upgraded or downgraded in place (docs/game/buildings-production.md "Upgrades"; engine reading: the original keeps
     /// the one object and its inventory) is made anew for its new record and keeps what the old one held: input and output stock of the same items,
-    /// the storage's items (what no longer fits drops at the building), a farm's growth state (plants by index; the new layout's extra plants as
-    /// replanted), a bench's queue and finished items, and the power settings. The rest drops on the ground.
+    /// the storage's items (what no longer fits drops at the building), a farm's crop (<see cref="TransferCrop"/>), a bench's queue and finished
+    /// items, and the power settings. The rest drops on the ground.
     /// </summary>
     void Rebuild(World world, Machine old, BuildSite site)
     {
@@ -434,13 +557,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                 if (m.Storage is not { } into || !into.Add(item)) Drop(item);
         }
 
-        if (old.Farm is { } of && m.Farm is { } nf)
-        {
-            for (int i = 0; i < Math.Min(of.Plants.Length, nf.Plants.Length); i++) nf.Plants[i] = of.Plants[i];
-            (nf.Growth, nf.Death, nf.Start, nf.Harvested, nf.HarvestProgress, nf.ClearProgress, nf.Status, nf.Plantings, nf.Rolls)
-                = (of.Growth, of.Death, of.Start, Math.Min(of.Harvested, nf.Plants.Length), of.HarvestProgress, of.ClearProgress, of.Status,
-                    of.Plantings, of.Rolls);
-        }
+        if (old.Farm is { } crop && m.Farm is { } farm) TransferCrop(crop, farm);
 
         if (old.Craft is { } oc)
         {
@@ -497,7 +614,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         ArgumentNullException.ThrowIfNull(world);
 
-        return _workSites.Of(_workSites.GatherJobSiteIds(world), id => WorkSiteOf(world, id));
+        return _workSites.Of(world, id => WorkSiteOf(world, id));
     }
 
     /// <summary>
@@ -544,6 +661,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
+        bool inventoryChanged = false;
         foreach (var command in commands)
         {
             switch (command)
@@ -590,8 +708,14 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                 case RemoveJob remove: RemoveJobAt(world, remove); break;
                 case MoveJob move: MoveJobTo(world, move); break;
                 case SetJobHaulReach reach: SetJobHaulReachAt(world, reach); break;
-                case PutInMachine put: Put(world, put); break;
-                case TakeFromMachine take: Take(world, take); break;
+                case PutInMachine put:
+                    Put(world, put);
+                    inventoryChanged = true;
+                    break;
+                case TakeFromMachine take:
+                    Take(world, take);
+                    inventoryChanged = true;
+                    break;
                 case ArrangeMachine arrange when world.Machines.Find(arrange.Site) is { Storage: { } grid, Closed: false }:
                     if (InventoryCommands.Arrange(world, grid, ItemOwner.AtSite(arrange.Site), InventoryArrangeReason.Button)) world.Machines.Touch();
                     break;
@@ -614,6 +738,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                     break;
                 case MoveResearch move when world.Players.SeatOf(move)?.Faction is { } faction: MoveResearchTo(world, faction, move); break;
                 case QueueCraft craft: QueueCraft(world, craft); break;
+                case EditCraftBill editBill: EditBill(world, editBill); break;
+                case AdjustCraftBill adjust: AdjustBill(world, adjust); break;
                 case CancelCraft cancel: CancelCraft(world, cancel); break;
                 case MoveCraft moveCraft: MoveCraft(world, moveCraft); break;
                 case RepeatCrafts repeat:
@@ -641,9 +767,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                     && Site(world, burn.Site) is { Complete: true } lit && lit.Owner == world.Players.FactionIndexOf(burn):
                     Incinerate(furnace);
                     world.Machines.Touch();
+                    inventoryChanged = true;
                     break;
             }
         }
+
+        if (inventoryChanged) RefreshCraftBills(world);
     }
 
     /// <summary>
@@ -691,8 +820,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// The orders of machines (operate 87, training 97, turret gunner 146, a haul trip to a storage 124) and prospecting (150), anyone's (the order
     /// giver and the tasks test no faction: a worked bench counts for the player's research only when the player owns it, the storages are the
     /// worker's faction's, <see cref="StoresFor"/>, and a prospect's result goes to the Prospecting window, <c>Task_Prospecting</c>): on a complete
-    /// site that has its machine (or a turret's post), else the order is gone (<see cref="OrderVerdict.Gone"/>); a growing watered farm needs no
-    /// work (<see cref="FarmNeedsNoWork"/>, state 73 blocked with no failure line); one already working that machine needs nothing more; the
+    /// site that has its machine (or a turret's post), else the order is gone (<see cref="OrderVerdict.Gone"/>); a machine that needs no
+    /// operator blocks it (<see cref="NoOperatorNeeded"/>, state 73, with no failure line); one already working that machine needs nothing more; the
     /// character must be able to work (<see cref="Able"/>; a gunner <see cref="AbleToMan"/>), the machine have a free operator place ("is already in
     /// use", posted) and, to operate or man it (rows 87 and 146), power (state 93, <see cref="Powered"/>; its text "It needs electricity." said); a
     /// prospector must not swim.
@@ -710,9 +839,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             if (!(m.Data.IsStorage || m.Data.IsFurnace) || m.Storage is null || m.Closed) return OrderCheck.Gone;
             return Able(cold) ? OrderCheck.Run : OrderCheck.Blocked();
         }
-        if (order.Row == TaskType.OperateMachinery && FarmNeedsNoWork(m)) return OrderCheck.Blocked();
+        if (order.Row == TaskType.OperateMachinery && NoOperatorNeeded(world, m)) return OrderCheck.Blocked();
+        if (order.Row == TaskType.OperateMachinery && OutputStuck(world, site, m, cold) is not null)
+            return OrderCheck.Blocked(JobStuck.StateLine(StateType.IsMachineOutputFull));
         if (order.Row == TaskType.OperateMachinery && EmptyUnfilled(world, site, m, cold))
-            return OrderCheck.Blocked(StateFailureLines.Of(StateType.MachineHasEmptyInputs));
+            return OrderCheck.Blocked(JobStuck.StateLine(StateType.MachineHasEmptyInputs));
         if (OperatesAt(cold, id, m)) return OrderCheck.Run;
         if (order.Row == TaskType.UseTurret ? !AbleToMan(cold) : !Able(cold)) return OrderCheck.Blocked();
         if ((IsSeat(m) && !world.Furniture.IsSharedSeat(site.Record) && SeatOccupied(world, site)) || OperatorsOf(world, id) >= m.Data.MaxOperators
@@ -737,12 +868,16 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         order.Row is TaskType.OperateMachinery or TaskType.UseTurret && !Powered(world, site, m);
 
     /// <summary>
-    /// A loaded order's machine is made as the live order makes it (<see cref="Inputs"/>): a rock's, a town dummy's or a seat's is not saved, and
-    /// without it <see cref="IOrderOwner.CanRun"/> drops the order (#598).
+    /// A loaded order's machine is made as the live order makes it (<see cref="Inputs"/>): a rock's, a town dummy's or a seat's is not saved, a
+    /// town's bench has none until an order names it (<see cref="TownMachineSite"/>), and without it <see cref="IOrderOwner.CanRun"/> drops the
+    /// order (#598).
     /// </summary>
     void IOrderOwner.Restored(World world, OrderEntry order)
     {
-        if (order.Site is { } rawId && Site(world, CanonicalSiteId(world, rawId)) is { Complete: true } site) Ensure(world, site);
+        if (order.Site is not { } rawId) return;
+
+        string id = CanonicalSiteId(world, rawId);
+        if ((Site(world, id) ?? TownMachineSite(world, id)) is { Complete: true } site) Ensure(world, site);
     }
 
     /// <summary>
@@ -1084,8 +1219,33 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     static bool IsIndoors(MachineData data, BuildSite? site) => InBuilding(data, site) && site is { Outside: false };
 
     /// <summary>
+    /// Sets <see cref="Machine.Indoors"/> and <see cref="Machine.Roofed"/> of <paramref name="m"/> at <paramref name="site"/>: the game's own answer
+    /// (<see cref="IsIndoors"/>), else what the code mods shelter it with (<see cref="Weather.IShelterSource"/>), asked only for the
+    /// machines that use it here (<see cref="UsesCover"/>). Any thread.
+    /// </summary>
+    static void SetCover(World world, Machine m, BuildSite? site)
+    {
+        bool inside = IsIndoors(m.Data, site);
+        var shelter = inside || !UsesCover(m.Data) ? Weather.Shelter.None : world.Shelters.At(world, site?.Position ?? m.Position);
+
+        m.Indoors = inside || shelter == Weather.Shelter.Enclosed;
+        m.Roofed = inside || shelter != Weather.Shelter.None;
+    }
+
+    /// <summary>
+    /// Whether a machine of <paramref name="data"/> goes by its cover: a light by day, a farm's and a rain collector's rain. A wind generator asks
+    /// with its wind (<see cref="WindSpeedAt"/>).
+    /// </summary>
+    static bool UsesCover(MachineData data) => data.IsLight || data.Farm is not null || data.Function == MachineData.RainCollectorFunction;
+
+    /// <summary>
+    /// The ticks an operator that stands at its machine and does not move is taken to be there without another look on a server.
+    /// </summary>
+    const int ServerAtSiteTicks = 16;
+
+    /// <summary>
     /// <see cref="AtSite"/> for character slot <paramref name="slot"/>, reusing this tick's answer when the slot's position, path state and target
-    /// site have not changed since <see cref="Schedule"/> checked it.
+    /// site have not changed since <see cref="Schedule"/> checked it; on a server a yes stands for <see cref="ServerAtSiteTicks"/>.
     /// </summary>
     bool AtSiteCached(World world, int slot, in CharacterHot n, BuildSite site, Machine m)
     {
@@ -1093,11 +1253,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (slot < _atSiteCache.Length)
         {
             ref readonly var cached = ref _atSiteCache[slot];
-            if (cached.Tick == world.Tick && cached.Position == n.Position && cached.MoveFlag == moveFlag && ReferenceEquals(cached.Site, site.Id))
+            bool stands = cached.Result && world.Settings.Server is not null && !site.Hibernated && world.Tick - cached.Tick < ServerAtSiteTicks;
+            if ((stands || cached.Tick == world.Tick) && cached.Position == n.Position && cached.MoveFlag == moveFlag
+                && ReferenceEquals(cached.Site, site.Id))
+            {
                 return cached.Result;
+            }
         }
 
-        bool at = AtSite(world, n, site, m);
+        bool at = AtSite(world, n, site, m, slot);
         if (slot >= _atSiteCache.Length) Array.Resize(ref _atSiteCache, Math.Max(slot + 1, _atSiteCache.Length * 2));
         _atSiteCache[slot] = (world.Tick, n.Position, moveFlag, site.Id, at);
         return at;
@@ -1108,8 +1272,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// within <see cref="RockReach"/> of its footprint or stopped at its walk's end (<see cref="AtRockWalkEnd"/>), else within reach of the site; a
     /// gunner also on the turret's floor, a machine's operator at the site's height.
     /// </summary>
-    bool AtSite(World world, in CharacterHot n, BuildSite site, Machine m)
+    bool AtSite(World world, in CharacterHot n, BuildSite site, Machine m, int slot = -1)
     {
+        if (site.Hibernated) return false;
         // Stowed in a carrier's closed space (Meitou, docs/modding.md "Carriers"): only a turret and a seat are used, from within their use
         // range of where they stand now and on the deck's floor (a floor's height limit: with the open ground's, a gunner standing on the
         // ground under the deck manned it); the other machines wait for the deck to open.
@@ -1138,15 +1303,31 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (_naturalBounds.TryGetValue(site.Id, out var rock))
             return SiteReach.Within(n, rock.Gap(n.Position), RockReach) || AtRockWalkEnd(n, site);
 
+        return AtMachine(world, n, site, m, slot);
+    }
+
+    /// <summary>
+    /// Arrival at an ordinary machine. Only the serial operator passes supply a slot for reuse across ticks.
+    /// </summary>
+    bool AtMachine(World world, in CharacterHot n, BuildSite site, Machine m, int slot)
+    {
         // The machine's use range (UseableStuff::getReachRange): from its position marker when it has use nodes (FUN_14059c6d0: the X/Z distance to
         // getPositionMarker), and for one inside a building from the same building's floor as that node (engine choice: the original's worker
         // pressed against the outside of a wall walked round through the door to a bench against the wall's inside, though within reach of its
         // node, #1180); else from its footprint, which stands in for the original's touching the building.
-        bool door = world.Fixtures.DoorsByBuilding[site.Id].Any(), inside = SiteReach.InBuilding(site);
+        bool door = world.Fixtures.DoorsByBuilding[site.Id].Any();
+        bool inside = SiteReach.InBuilding(site);
+        var arrival = _arrivals.Check(world, slot, n, site, m, door, inside);
+        if (arrival.Known) return true;
+
         if (UseNodeMarker(world, site, n.Position, SiteReach.HeightLimit(door, inside)) is { } marker)
         {
-            return SiteReach.Within(n, Gap(n.Position, marker), m.Data.UseRange) && SiteReach.AtHeight(n, site, door)
-                && (!inside || SameRoom(world.Walkability, n.Position, marker));
+            if (!SiteReach.Within(n, Gap(n.Position, marker), m.Data.UseRange)) return false;
+            if (!SiteReach.AtHeight(n, site, door)) return false;
+            if (inside && !SameRoom(world.Walkability, n.Position, marker)) return false;
+
+            _arrivals.Remember(arrival, marker);
+            return true;
         }
 
         // The footprint hull only from the site's room (Perception.SightMap.InRoomOfSite, #2038).
@@ -1176,7 +1357,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     internal bool AtInventory(World world, in CharacterHot n, string siteId)
     {
-        if (world.Machines.Find(siteId) is not { } m || Site(world, siteId) is not { } site) return false;
+        if (world.Machines.Find(siteId) is not { } m || Site(world, siteId) is not { Hibernated: false } site) return false;
 
         return site.Stowed ? InTradingReach(site, n.Position) : AtSite(world, n, site, m);
     }
@@ -1186,7 +1367,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// when there is no such machine.
     /// </summary>
     internal BuildSite? MachineSite(World world, string siteId) =>
-        world.Machines.Find(siteId) is not null && Site(world, siteId) is { Complete: true } site ? site : null;
+        world.Machines.Find(siteId) is not null && Site(world, siteId) is { Complete: true, Hibernated: false } site ? site : null;
 
     /// <summary>
     /// Where a character at <paramref name="from"/> walks to reach machine <paramref name="siteId"/>, as its operators do (<see cref="GoalOf"/>); null
@@ -1564,6 +1745,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         float bestD2 = float.MaxValue;
         foreach (var t in world.Buildings.Towns)
         {
+            if (world.Buildings.IsTownHibernated(t.Number)) continue;
             var centre = new Vector2(t.Position.X, t.Position.Z);
             float d2 = Vector2.DistanceSquared(centre, at);
             if (t.Owner != cold.Faction || d2 > t.Radius * t.Radius || d2 >= bestD2) continue;
@@ -1574,11 +1756,19 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
+    /// Enables simulation sub-span diagnostics when <c>MEITOU_SIM_DIAG=1</c>.
+    /// </summary>
+    static readonly bool SimDiag = Environment.GetEnvironmentVariable("MEITOU_SIM_DIAG") == "1";
+
+    /// <summary>
     /// The serial step: prospecting, the sync and the errands, the operator counts and the research bench, the town workers and obedient slaves; then
     /// the farms, the machines' own work and every operator's step, the power, and the work count (<see cref="MachineRegistry.Worked"/>).
     /// </summary>
     public void SlowWorld(World world)
     {
+        if (world.LoadingScreen && !_warmedForPlay) WarmForPlay(world);
+
+        long t0 = SimDiag ? Stopwatch.GetTimestamp() : 0;
         ProspectStep(world);
         Sync(world);
         Errands(world);
@@ -1588,26 +1778,73 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         ResetOperators(world);
+        long tPreTm = SimDiag ? Stopwatch.GetTimestamp() : 0;
         TownMachines(world);
+        long tTm = SimDiag ? Stopwatch.GetTimestamp() : 0;
         TownWorkers(world, world.TickSeconds);
         HomePretenders(world, world.TickSeconds);
         RaiseBenchLevels(world);
+        long tPreMach = SimDiag ? Stopwatch.GetTimestamp() : 0;
 
-        if (world.Machines.Count == 0) return;
+        if (world.Machines.Count == 0)
+        {
+            if (SimDiag) LogSlowWorld(world, t0, tPreTm, tTm, tPreMach, tPreMach, tPreMach, tPreMach);
+            return;
+        }
 
         float dt = world.TickSeconds;
+        RefreshCraftBills(world);
+        long machinesBefore = world.Machines.Version;
         FrontUnheld(world);
         StepMachines(world, dt);
         OperatorsStep(world, dt);
+        if (world.Machines.Version != machinesBefore) RefreshCraftBills(world);
+        long tPrePower = SimDiag ? Stopwatch.GetTimestamp() : 0;
         PowerTick(world, dt);
+        long tPower = SimDiag ? Stopwatch.GetTimestamp() : 0;
         TouchWorkedResearch(world);
         world.Machines.Work();
+        if (SimDiag) LogSlowWorld(world, t0, tPreTm, tTm, tPreMach, tPrePower, tPower, Stopwatch.GetTimestamp());
+    }
+
+    /// <summary>
+    /// Logs a sub-span breakdown of <see cref="SlowWorld"/> when <see cref="SimDiag"/> is set and elapsed time &gt;= 0.5 ms.
+    /// </summary>
+    static void LogSlowWorld(World world, long t0, long tPreTm, long tTm, long tPreMach, long tPrePower, long tPower, long tEnd)
+    {
+        double toMs = 1000.0 / Stopwatch.Frequency;
+        double totalMs = (tEnd - t0) * toMs;
+        if (totalMs < 0.5) return;
+
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"simdiag   prod.slow tick={world.Tick} machines={world.Machines.Count} total={totalMs:F2}ms pre={(tPreTm - t0) * toMs:F2} tm={(tTm - tPreTm) * toMs:F2} tw={(tPreMach - tTm) * toMs:F2} mach={(tPrePower - tPreMach) * toMs:F2} pwr={(tPower - tPrePower) * toMs:F2} work={(tEnd - tPower) * toMs:F2}"));
     }
 
     /// <summary>
     /// The best tech level of a complete research bench of each human faction this tick (by <see cref="PlayerFaction.Ordinal"/>).
     /// </summary>
     int[] _benchLevels = [];
+
+    /// <summary>
+    /// The machines that had an operator last tick; no other has <see cref="Machine.LastOperators"/> above 0.
+    /// </summary>
+    List<Machine> _operatedLast = [];
+
+    /// <summary>
+    /// The machines with an operator so far this tick (<see cref="CountOperators"/>).
+    /// </summary>
+    List<Machine> _operated = [];
+
+    /// <summary>
+    /// Sets how many characters work <paramref name="m"/> this tick: the one way to raise <see cref="Machine.Operators"/>, so
+    /// <see cref="ResetOperators"/> knows the machines to clear.
+    /// </summary>
+    void CountOperators(Machine m, int count)
+    {
+        if (m.Operators == 0 && count > 0) _operated.Add(m);
+
+        m.Operators = count;
+    }
 
     /// <summary>
     /// Moves each machine's operator count to last tick's and clears it, and notes the best tech level of each human faction's complete research
@@ -1619,12 +1856,17 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (_benchLevels.Length != factions) _benchLevels = new int[factions];
         else Array.Clear(_benchLevels);
 
-        foreach (var m in world.Machines.All)
+        foreach (var m in _operatedLast) m.LastOperators = 0;
+
+        foreach (var m in _operated)
         {
             m.LastOperators = m.Operators;
             m.Operators = 0;
             m.FarmerSkillTotal = 0;
         }
+
+        (_operatedLast, _operated) = (_operated, _operatedLast);
+        _operated.Clear();
 
         foreach (var m in world.Machines.ResearchBenches)
         {
@@ -1661,49 +1903,62 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
-    /// Steps farms, clears blocked status on attended producers, and advances unattended producers and furnaces in a single pass over
-    /// <see cref="MachineRegistry.Steppable"/>, resolving each machine's site and live check at most once.
+    /// The ticks a server takes over every machine's own step and power state, which a big world's thousands of machines make a walk through cold
+    /// memory: each is stepped once in this many ticks, by as many ticks' time.
+    /// </summary>
+    const int ServerMachineTicks = 4;
+
+    /// <summary>
+    /// Steps the machines that work by themselves (<see cref="MachineRegistry.Steppable"/>): all of them, on a server the
+    /// <see cref="ServerMachineTicks"/>th part whose turn it is.
     /// </summary>
     void StepMachines(World world, float dt)
     {
-        foreach (var m in world.Machines.Steppable)
+        int parts = world.Settings.Server is null ? 1 : ServerMachineTicks;
+        var machines = world.Machines.Steppable;
+        for (int i = (int)(world.Tick % parts); i < machines.Count; i += parts) StepMachine(world, machines[i], dt * parts);
+    }
+
+    /// <summary>
+    /// Steps a farm, clears an attended producer's blocked status, or advances an unattended producer or furnace, resolving the machine's site and
+    /// live check at most once.
+    /// </summary>
+    void StepMachine(World world, Machine m, float dt)
+    {
+        bool hasFarm = m.Farm is not null;
+        bool clearBlocked = m.Data.IsProducer && !m.Data.Unattended && m.Output is not null;
+        bool unattended = m.Data.Unattended && m.Data.IsProducer;
+        bool furnace = !unattended && m.Data.IsFurnace && m.Storage is not null;
+        if (!hasFarm && !clearBlocked && !unattended && !furnace) return;
+
+        BuildSite? site = null;
+        bool live = false, checkedLive = false;
+        if (hasFarm) StepFarm(world, m, dt, ref site, ref live, ref checkedLive);
+
+        // A machine that takes operators clears its blocked status by itself (Verified, ProductionBuilding::vfunc_28 FUN_14029ad90, when +0x3a9
+        // is set): output full (1) -> 2 once room opens, empty input (0) -> 2 once filled; an operator's step sets it again if still blocked.
+        if (clearBlocked && IsLiveComplete(world, m, ref site, ref live, ref checkedLive))
         {
-            bool hasFarm = m.Farm is not null;
-            bool clearBlocked = m.Data.IsProducer && !m.Data.Unattended && m.Output is not null;
-            bool unattended = m.Data.Unattended && m.Data.IsProducer;
-            bool furnace = !unattended && m.Data.IsFurnace && m.Storage is not null;
-            if (!hasFarm && !clearBlocked && !unattended && !furnace) continue;
+            var held = m.Output!;
+            if (m.Status == 1 && !held.Full) m.Status = 2;
+            if (m.Status == 0 && !m.HasEmptyInputs) m.Status = 2;
+        }
 
-            BuildSite? site = null;
-            bool live = false, checkedLive = false;
+        // An unattended machine works with nobody at it at skill factor 1 (Verified, ProductionBuilding::vfunc_28 calls slot 150 when +0x3a9 is
+        // clear); a furnace burns and its metal is kept current.
+        if (unattended)
+        {
+            if (IsLiveComplete(world, m, ref site, ref live, ref checkedLive)) ProduceStep(world, m, 1, dt);
+        }
+        else if (furnace)
+        {
+            if (m.Burning && IsLiveComplete(world, m, ref site, ref live, ref checkedLive)) FurnaceStep(world, m, dt);
 
-            if (hasFarm) StepFarm(world, m, dt, ref site, ref live, ref checkedLive);
-            // A machine that takes operators clears its blocked status by itself (Verified, ProductionBuilding::vfunc_28 FUN_14029ad90, when +0x3a9
-            // is set): output full (1) -> 2 once room opens, empty input (0) -> 2 once filled; an operator's step sets it again if still blocked.
-            if (clearBlocked && IsLiveComplete(world, m, ref site, ref live, ref checkedLive))
-            {
-                var held = m.Output!;
-                if (m.Status == 1 && !held.Full) m.Status = 2;
-                if (m.Status == 0 && !m.HasEmptyInputs) m.Status = 2;
-            }
+            float metal = FurnaceMetal(m.Storage!);
+            if (metal == m.Metal) return;
 
-            // An unattended machine works with nobody at it at skill factor 1 (Verified, ProductionBuilding::vfunc_28 calls slot 150 when +0x3a9 is
-            // clear); a furnace burns and its metal is kept current.
-            if (unattended)
-            {
-                if (IsLiveComplete(world, m, ref site, ref live, ref checkedLive)) ProduceStep(world, m, 1, dt);
-            }
-            else if (furnace)
-            {
-                if (m.Burning && IsLiveComplete(world, m, ref site, ref live, ref checkedLive)) FurnaceStep(world, m, dt);
-
-                float metal = FurnaceMetal(m.Storage!);
-                if (metal != m.Metal)
-                {
-                    m.Metal = metal;
-                    world.Machines.Touch();
-                }
-            }
+            m.Metal = metal;
+            world.Machines.Touch();
         }
     }
 
@@ -1796,16 +2051,16 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return;
         }
 
-        // A farm needing no work ends its operator's trip and walk (row 87's !62); a "Hauling to" filler fills while the input takes more.
+        // A machine needing no operator ends his trip and walk (row 87's 73); a "Hauling to" filler fills while the input takes more.
         cold.Operating = false;
-        bool idleFarm = FarmNeedsNoWork(m) && !FillsInputs(cold, m);
+        bool idle = NoOperatorNeeded(world, m) && !FillsInputs(cold, m);
         if (Hauling(world, cold) is { } haul)
         {
             cold.OperateToolHeld = false;
             cold.OperateClipStart = null;
             cold.CoworkersSince = null;
             cold.WaitGoal = null;
-            if (cold.HaulFetch is not null && idleFarm)
+            if (cold.HaulFetch is not null && idle)
             {
                 End(world, i);
                 return;
@@ -1833,7 +2088,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             cold.OperateClipStart = null;
             cold.CoworkersSince = null;
             cold.WaitGoal = null;
-            if (idleFarm) End(world, i);
+            if (idle) End(world, i);
             return;
         }
 
@@ -1845,8 +2100,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (UseSpecial(world, i, ref n, cold, site, m, dt, spot)) return;
         if (Settings.AutoHaul && StartHaul(world, cold, n.Position, site, m)) return;
 
-        // An empty input nobody can fill ends the operating (the plan step on 87's !62): the order leaves, a job is blocked (#2084).
-        if (FarmNeedsNoWork(m) || EmptyUnfilled(world, site, m, cold, RunningJobReach(cold)))
+        // A full output still there after the haul's take, an empty input nobody can fill, or nothing to work on ends the operating (the plan step
+        // on 87's !63, !62 and 73): the order leaves, a job is blocked (#2084, #3292).
+        if (NoOperatorNeeded(world, m) || IsOutputFull(m) || EmptyUnfilled(world, site, m, cold, RunningJobReach(cold)))
         {
             End(world, i);
             return;
@@ -1867,12 +2123,14 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// A rock (an "is foliage" building) becomes the operator's faction's once a player character works it, and joins a player town whose area
     /// holds it (Task_OperateMachine slot 1, FUN_14035b430, the town by its radius here).
     /// </summary>
-    static void ClaimRock(World world, CharacterCold cold, BuildSite site)
+    void ClaimRock(World world, CharacterCold cold, BuildSite site)
     {
         if (!world.Players.IsPlayed(cold.Faction) || site.Owner == cold.Faction || !IsNatural(site.Id)) return;
 
         site.Owner = cold.Faction;
         site.Town = NearestOwnTown(world, cold, new Vector2(site.Position.X, site.Position.Z));
+        _workedRocks[site.Id] = site;
+        world.Buildings.MachineAccessChanged();
     }
 
     /// <summary>
@@ -1900,7 +2158,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             }
 
             if (n.Velocity.X == 0 && n.Velocity.Z == 0) n.Yaw = FacingTo(n, site);
-            m.Operators++;
+            CountOperators(m, m.Operators + 1);
             cold.Operating = true;
             cold.UseSkill(StatsEnumerated.Turrets, world.Tick);
             return true;
@@ -1940,7 +2198,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// (<see cref="FilledByHauler"/>): it holds no tool, puts in and fetches the inputs (<see cref="StartHaul"/>, taking none of the output: row
     /// 124 plans no 92) and is no operator of it (<see cref="OperatesAt"/>).
     /// </summary>
-    static bool FillsInputs(CharacterCold cold, Machine m) => cold.Running is { Row: TaskType.OperateStorage } && FilledByHauler(m);
+    static bool FillsInputs(CharacterCold cold, Machine m) => HaulsTo(cold) && FilledByHauler(m);
+
+    /// <summary>
+    /// Whether the character runs a "Hauling to" (124) job or order.
+    /// </summary>
+    static bool HaulsTo(CharacterCold cold) => cold.Running is { Row: TaskType.OperateStorage };
 
     /// <summary>
     /// A "Hauling to" hauler at a machine it fills (<see cref="FillsInputs"/>), between trips.
@@ -1995,7 +2258,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (spot is { } s) StandAtWork(world, i, ref n, cold, site, m, in s);
         else if (n.Velocity.X == 0 && n.Velocity.Z == 0) n.Yaw = FacingTo(n, site);
 
-        m.Operators++;
+        CountOperators(m, m.Operators + 1);
         cold.Operating = WorkStep(world, i, cold, m, dt, contributions);
         cold.OperateClipStart = spot is not null && cold.Operating ? world.Furniture.ClipClock(world, site.Id, site.Record) : null;
         if (m.Farm is null || cold.Operating) OperatingXp(world, cold, m.Data.Stat, dt);
@@ -2004,10 +2267,16 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// The building's work step (<c>Task_OperateMachine</c>'s update calls the building's slot <c>0x4b0</c> once <c>tryOperate</c> passes,
     /// <c>FUN_14035bc90</c>, <b>Verified</b>) at the operator's skill: research, crafting, a farm's harvest or clearing, else production; true when
-    /// it worked.
+    /// it worked. A machine with no product (<see cref="MachineData.IsProductless"/>) makes nothing and its operator is always at work: the task's
+    /// clip and hunger rate do not read what the step made. The original's step does nothing there (<b>Verified</b>: a production building's clamp
+    /// <c>FUN_14029a510</c> leaves amount 0 without an output, a <c>UseableStuff</c>'s step <c>FUN_140297530</c> works a training dummy alone),
+    /// except at one with a <c>power output</c>, whose operator draws the inputs (<c>FUN_14029a370</c>); a generator's fuel burns in the power
+    /// step here, operated or not (engine choice: one place burns every generator's fuel).
     /// </summary>
     bool WorkStep(World world, int i, CharacterCold cold, Machine m, float dt, int[] contributions)
     {
+        if (m.Data.IsProductless) return true;
+
         var stat = (StatsEnumerated)m.Data.Stat;
         float skill = m.Data.Stat > 0 ? Effective(cold, stat) : -1;
 
@@ -2021,7 +2290,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return CraftStep(world, m, skill, s, dt, fast);
         }
 
-        if (m.Farm is null) return ProduceStep(world, m, s, dt);
+        if (m.Farm is null) return ProduceStep(world, m, s, dt, cold.Faction);
 
         m.FarmerSkillTotal += Effective(cold, StatsEnumerated.Farming) / 100;
         return HarvestStep(world, i, m, skill, s, dt);
@@ -2071,7 +2340,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// One operator's work on a producer (<b>Observed</b>, <c>FUN_140298700</c>): <c>yield x rate x dt x P x s x option</c>, clamped to what the
     /// inputs hold and the output has room for (<c>vfunc_185</c>); the inputs are drawn and each 0.999 of progress makes one output item.
     /// </summary>
-    bool ProduceStep(World world, Machine m, float s, float dt)
+    bool ProduceStep(World world, Machine m, float s, float dt, int? operatorFaction = null)
     {
         if (m.Output is not { } output) return false;
 
@@ -2102,6 +2371,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             input.Level = MathF.Max(0, input.Level - need);
         }
 
+        int before = output.Count;
         output.Progress += amount;
         while (output.Progress >= 0.999f && !output.Full)
         {
@@ -2110,6 +2380,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if (output.Full) output.Progress = 0;
+        if (output.Count > before && world.Economy is { } economy)
+        {
+            int owner = IsNatural(m.Site) && operatorFaction is { } worker ? worker : Site(world, m)?.Owner ?? -1;
+            economy.Produced(world, owner, m, output.Count - before);
+        }
+
         return true;
     }
 
@@ -2121,6 +2397,23 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// The factor of the rain's water (the exe's constant at <c>14168a254</c>, <b>Verified</b>).
     /// </summary>
     const float RainWaterFactor = 3;
+
+    /// <summary>
+    /// Carries a crop into the new layout. Harvesting uses the farm's growth for every remaining plant, so once ripe, count extra slots as
+    /// already harvested until the next replant (#3367). A growing crop can still grow the new plants.
+    /// </summary>
+    static void TransferCrop(FarmState old, FarmState farm)
+    {
+        int extra = old.Growth >= 1 ? Math.Max(0, farm.Plants.Length - old.Plants.Length) : 0;
+        for (int i = 0; i < extra; i++) NextPlant(farm);
+
+        Array.Copy(old.Plants, 0, farm.Plants, extra, Math.Min(old.Plants.Length, farm.Plants.Length));
+        farm.Harvested += Math.Min(old.Harvested, farm.Plants.Length);
+
+        (farm.Growth, farm.Death, farm.Start, farm.Status) = (old.Growth, old.Death, old.Start, old.Status);
+        (farm.HarvestProgress, farm.ClearProgress) = (old.HarvestProgress, old.ClearProgress);
+        (farm.Plantings, farm.Rolls) = (old.Plantings, old.Rolls);
+    }
 
     /// <summary>
     /// Replants (<b>Observed</b>, <c>FUN_1400e48e0</c>): each plant's growth -0.2 x U[0, 1), the farm's the lowest of them, nothing harvested, no
@@ -2151,7 +2444,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// Whether a machine updates: always with <see cref="UnloadedProduction"/>, else only in an active zone (Verified, ZoneManager updates the
     /// buildings of its active zones only).
     /// </summary>
-    bool Live(World world, Machine m) => !world.Offline.FrozenSite(world, m.Site) && (UnloadedProduction || InActiveZone(world, m));
+    bool Live(World world, Machine m) => !world.Offline.FrozenSite(world, m.Site, RegisteredSite(world, m)) && (UnloadedProduction || InActiveZone(world, m));
 
     /// <summary>
     /// Whether a machine stands in an active zone (every zone counts as active when the world tracks none).
@@ -2281,12 +2574,13 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         input.Count--;
         input.Level += 1;
+        if (m.Farm is not null) world.Economy?.Irrigated(world, world.Buildings.Find(m.Site)?.Owner ?? -1, input.Item);
         ItemUseObservers.Report(world, ItemUseKind.MachineInput, input.Item, CharacterId.None, m.Site, 1, true);
     }
 
     /// <summary>
     /// The farm tick (<b>Observed</b>, <c>FarmBuilding::vfunc_28</c>), every tick whether anyone is there. A farm not inside a building
-    /// (<see cref="Machine.Indoors"/>, slot 59; its own indoor flag, fertility effect 0, is not read) has its first input rained on first: level +=
+    /// (<see cref="Machine.Roofed"/>, slot 59; its own indoor flag, fertility effect 0, is not read) has its first input rained on first: level +=
     /// wetness x water rate x rate x dt x 3, at most 1 (<b>Verified</b>, <c>FUN_1400e5580</c>). An <paramref name="ignoreWater"/> farm draws none and
     /// counts as watered (<see cref="WateredFarAway"/>).
     /// </summary>
@@ -2295,7 +2589,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         var f = m.Farm!;
         var fd = m.Data.Farm!;
         float h = dt / (MachineData.DaySeconds / 24);
-        if (m.Inputs.Length > 0 && !m.Indoors && world.Weather?.At(m.Position.X, m.Position.Z) is { Wetness: > 0 } rain)
+        if (m.Inputs.Length > 0 && !m.Roofed && world.Weather?.At(m.Position.X, m.Position.Z) is { Wetness: > 0 } rain)
             m.Inputs[0].Level = MathF.Min(1, m.Inputs[0].Level + rain.Wetness * m.WaterRate * m.Inputs[0].Rate * dt * RainWaterFactor);
 
         bool watered = ignoreWater || m.Inputs.Length == 0 || DrawWater(world, m, dt * m.WaterRate);
@@ -2368,7 +2662,10 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             }
 
             int made = PlantYield(world, m, farming);
-            output.Count = Math.Min(output.Recipe.Capacity, output.Count + made);
+            int before = output.Count;
+            output.Count = Math.Min(output.Recipe.Capacity, before + made);
+            if (output.Count > before) world.Economy?.Produced(world, Site(world, m)?.Owner ?? -1, m, output.Count - before);
+
             f.HarvestProgress = 0;
             NextPlant(f);
             if (made == 0) HarvestFailed(world, worker);
@@ -2433,6 +2730,21 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
+    /// <c>dontNeedWorkRightNow</c> (vfunc <c>0x4e8</c>, <b>Verified</b>): a growing watered farm (<see cref="FarmNeedsNoWork"/>) or the player's
+    /// research bench with no current research (<c>FUN_1402995e0</c>); a constant 0 for every other machine, crafting benches included.
+    /// </summary>
+    bool NeedsNoWork(World world, Machine m) =>
+        m.Data.IsResearch && BenchResearch(world, m) is { Queue.Count: 0 } || FarmNeedsNoWork(m);
+
+    /// <summary>
+    /// Whether row 87's state 73 <c>machineHasFreeOperatorSlot</c> fails for want of work (<c>FUN_140598de0</c>, <b>Verified</b>): the machine needs
+    /// none (<see cref="NeedsNoWork"/>), or it is a crafting bench with an empty queue (status 3, <c>FUN_1402b5680</c>, which a full output
+    /// outranks), so nobody stands at it training its stat (#3292).
+    /// </summary>
+    bool NoOperatorNeeded(World world, Machine m) =>
+        NeedsNoWork(world, m) || m.Craft is { Queue.Count: 0 } && !IsOutputFull(m);
+
+    /// <summary>
     /// <c>FarmBuilding::eat</c> (<c>FUN_1400e5e60</c>, docs/game/ai-tasks.md "Eating crops"): adds <paramref name="amount"/> (the eater's age, 1, x
     /// the game seconds) to the eat accumulator; past 1 a plant is destroyed as a harvest takes it (<see cref="NextPlant"/>) and the accumulator
     /// restarts. False once no plant is left.
@@ -2474,7 +2786,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// The research facts of each record, by record id (null: not research); derived from the data.
     /// </summary>
-    readonly Dictionary<string, ResearchData?> _researchData = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, ResearchData?> _researchData = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Every research record's facts (built on first use).
@@ -2528,13 +2840,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// The research facts of the record <paramref name="id"/> (null: not research), cached.
     /// </summary>
-    ResearchData? Research(string id)
-    {
-        if (!_researchData.TryGetValue(id, out var data))
-            _researchData[id] = data = _db.Find(id) is { Type: FcsRecordType.Research } r ? ResearchData.From(r) : null;
-
-        return data;
-    }
+    ResearchData? Research(string id) =>
+        _researchData.GetOrAdd(id, static (id, db) => db.Find(id) is { Type: FcsRecordType.Research } r ? ResearchData.From(r) : null, _db);
 
     /// <summary>
     /// Applies a research queue drop between two entries still in the queue.
@@ -2868,7 +3175,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// Pre-warms shared batch caches and pre-sizes per-faction view caches up to <paramref name="maxOrdinal"/> on the tick thread so parallel
     /// <see cref="World.CachedFactionViewsOf"/> workers touch only their own faction ordinal slot.
     /// </summary>
-    internal void PrepareFactionViewBatch(World world, int maxOrdinal)
+    internal void PrepareFactionViewBatch(World world, IReadOnlyList<PlayerFaction> factions, int maxOrdinal)
     {
         EnsureResearchBatch(world);
         CraftStations.PrepareBatch(world, maxOrdinal);
@@ -2877,22 +3184,27 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         while (_heldOutposts.Count <= maxOrdinal) _heldOutposts.Add(new HeldOutpostViews());
         while (_ownedTowns.Count <= maxOrdinal) _ownedTowns.Add(new OwnedTownViews());
 
-        bool anyNeedsOutposts = false;
+        PrepareOutposts(world, maxOrdinal);
+        for (int i = 0; i < factions.Count; i++) PrepareUnframedPower(world, factions[i]);
+    }
+
+    /// <summary>
+    /// Makes the shared outpost list (<see cref="OutpostView"/>) when a faction up to <paramref name="maxOrdinal"/> holds a house in another's
+    /// outpost or looks for one now, and the plots' outposts for the looks that are due.
+    /// </summary>
+    void PrepareOutposts(World world, int maxOrdinal)
+    {
+        bool look = false;
+        bool held = false;
         for (int i = 0; i <= maxOrdinal; i++)
         {
-            if (_heldOutposts[i].NeedsLook(world))
-            {
-                anyNeedsOutposts = true;
-                break;
-            }
+            look |= _heldOutposts[i].NeedsLook(world);
+            held |= _heldOutposts[i].HoldsAny;
         }
 
-        if (anyNeedsOutposts && !world.ViewBatch.Holds(_plotOutpostsBatch))
-        {
-            _plotOutpostsBatch = world.ViewBatch.Current;
-            TownLookup.CollectPlotOutposts(world, _plotOutposts);
-            _ = OutpostView(world);
-        }
+        _plotOutposts.Step(world);
+        if (look) _plotOutposts.Refresh(world);
+        if (look || held) _ = OutpostView(world);
     }
 
     /// <summary>
@@ -3557,9 +3869,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// It is flagged for a site not the player's (the stealing test <c>FUN_140711740</c>), an imprisoned character, or a source standing in a town
     /// that restricts (<see cref="ItemMoveReach.Restricts"/>); then <see cref="ProductionSettings.TransferReach"/> of the footprint or
     /// <see cref="ContainerAccess.TradingRange"/> of the position, so a small storage is never stricter than the original (#505; engine reading of
-    /// the original's same place and floor, 60 or the bounds radius + 40).
+    /// the original's same place and floor, 60 or the bounds radius + 40). <paramref name="quiet"/> leaves the message out.
     /// </summary>
-    bool Near(World world, CharacterId who, BuildSite site, bool fromSite, out CharacterCold cold)
+    bool Near(World world, CharacterId who, BuildSite site, bool fromSite, out CharacterCold cold, bool quiet = false)
     {
         cold = null!;
         var table = world.Characters;
@@ -3569,20 +3881,45 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         var at = table.Next[slot].Position;
         float centre = Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(site.Position.X, site.Position.Z));
         bool flagged = !world.Players.MayUse(c, site) || c.InSomething == Locks.HeldState.Imprisoned
-            || ItemMoveReach.Restricts(_towns, world, fromSite ? site.Position : at);
+            || ItemMoveReach.Restricts(_towns, world, fromSite ? site.Position : at, world.Players.OfOrFirst(c).Index);
         bool near = flagged ? InTradingReach(site, at) : centre <= ItemMoveReach.Range;
         if (near) return true;
 
-        world.PostAbout(c, "Out of trading range.");
+        if (!quiet) world.PostAbout(c, "Out of trading range.");
         return false;
     }
 
     /// <summary>
-    /// The one test of a flagged item move's reach of a site (<see cref="Near"/>, and the loot order at a stowed storage, <see cref="AtInventory"/>):
+    /// The machine at <paramref name="site"/> when its window trades straight with the trader at <paramref name="trader"/>, for the faction of
+    /// <paramref name="customer"/>: every window of the player's does while a trade is open, not only the customer's (<c>FUN_14070ff10</c>: one of
+    /// the two windows is of a trade and not both are the player's), a building's too, whose owner's faction pays and is paid
+    /// (<c>FUN_14054e560</c>). So a complete building of that faction, not rented out, in reach of the trader whatever the customer's place
+    /// (<c>FUN_14070d290</c> between the two owners): within <see cref="ItemMoveReach.Range"/>, or <see cref="InTradingReach"/> when the building
+    /// stands in a town that restricts (<see cref="ItemMoveReach.Restricts(PopulationData?, World, Vector3, int)"/>). Else null after "Out of
+    /// trading range.", which <paramref name="quiet"/> leaves out.
+    /// </summary>
+    internal Machine? TradesAt(World world, CharacterCold customer, string site, Vector3 trader, bool quiet = false)
+    {
+        if (world.Offline.FrozenSite(world, site) || Site(world, site) is not { Complete: true } built || Ensure(world, built) is not { } m)
+            return null;
+        if (world.Players.OfCharacter(customer) is not { } side || side.Index != built.Owner) return null;
+        if (world.Players.InnRentals.IsBlockedFor(built.Id, side.Index)) return null;
+
+        bool near = ItemMoveReach.Restricts(_towns, world, built.Position, side.Index) ? InTradingReach(built, trader)
+            : Vector2.Distance(new(trader.X, trader.Z), new(built.Position.X, built.Position.Z)) <= ItemMoveReach.Range;
+        if (near) return m;
+
+        if (!quiet) world.Post(side, "Out of trading range.");
+        return null;
+    }
+
+    /// <summary>
+    /// The one test of a flagged item move's reach of a site (<see cref="Near"/>, the loot order at a stowed storage, <see cref="AtInventory"/>, and
+    /// a trade at a player's shop counter, <see cref="Trading.Counter"/>):
     /// <paramref name="at"/> within <see cref="ProductionSettings.TransferReach"/> of the footprint or <see cref="ContainerAccess.TradingRange"/> of
     /// the position on the X/Z plane.
     /// </summary>
-    bool InTradingReach(BuildSite site, Vector3 at)
+    internal bool InTradingReach(BuildSite site, Vector3 at)
     {
         float centre = Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(site.Position.X, site.Position.Z));
         return GapTo(site, at) <= Settings.TransferReach || centre <= ContainerAccess.TradingRange;
@@ -3617,7 +3954,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         bool worn = InventoryCommands.IsEquipmentSection(item.Section);
-        if (!PutInGrid(owner, item, storage, put, Player.HeldItemTheft.PutMark(item, container.Owner), section)) return;
+        if (!PutInGrid(world, owner, item, storage, put, Player.HeldItemTheft.PutMark(item, container.Owner), section)) return;
 
         world.Machines.Touch();
         if (worn) Assembly?.RefreshEquipment(cold);
@@ -3637,17 +3974,25 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
     /// <summary>
     /// Moves an item from <paramref name="owner"/> into a storage grid: with X below 0 where it first fits (<see cref="PutInMachine.Count"/>
-    /// units), else at the free cell asked for. False when nothing moved. The units put in take the stolen mark <paramref name="arriving"/>
-    /// (<see cref="Player.HeldItemTheft.PutMark"/>, <see cref="Player.HeldItemTheft.StoreMark"/>) before they stack; what stays keeps its mark.
+    /// units; <see cref="NoRoomThere"/> when none does), else at the free cell asked for. False when nothing moved. The units put in take the stolen
+    /// mark <paramref name="arriving"/> (<see cref="Player.HeldItemTheft.PutMark"/>, <see cref="Player.HeldItemTheft.StoreMark"/>) before they stack;
+    /// what stays keeps its mark.
     /// </summary>
-    static bool PutInGrid(Inventory owner, ItemInstance item, Inventory storage, PutInMachine put, StolenMark arriving, string section = "main")
+    static bool PutInGrid(World world, Inventory owner, ItemInstance item, Inventory storage, PutInMachine put, StolenMark arriving,
+        string section = "main")
     {
         var mark = item.Mark;
         item.Mark = arriving;
         bool moved = MoveIntoGrid(owner, item, storage, put, section);
         if (owner.Items.Contains(item)) item.Mark = mark;   // what stayed keeps its mark
+        if (!moved && put.X < 0) world.Post(put, NoRoomThere);
         return moved;
     }
+
+    /// <summary>
+    /// What the player reads when a right click finds no room in a building or a container (the original's text for it).
+    /// </summary>
+    const string NoRoomThere = "No room for that item.";
 
     /// <summary>
     /// The move of <see cref="PutInGrid"/>.
@@ -3669,14 +4014,17 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
     /// <summary>
     /// Take an item (<see cref="TakeFromMachine.Count"/> units) out of a container into the character's inventory
-    /// (<see cref="InventoryCommands.MoveInto"/>); what does not fit stays in the container, and money a player's character takes becomes cats
-    /// (<see cref="PlayerSystem.CashTaken"/>). Taken from another faction's container it is stolen from
+    /// (<see cref="InventoryCommands.MoveInto"/>); what does not fit stays in the container (<see cref="PostNoRoom"/> when nothing fits), and money a
+    /// player's character takes becomes cats (<see cref="PlayerSystem.CashTaken"/>). Taken from another faction's container it is stolen from
     /// its resident (<see cref="Crime.CrimeSystem.GoodsMark"/>; unmarked with nobody living there): a Theft and the steal roll
     /// (<see cref="Crime.CrimeSystem.Steal"/>), caught, nothing moves.
     /// </summary>
     void TakeFromContainer(World world, Locks.Fixture container, CharacterCold cold, TakeFromMachine take)
     {
         if (world.Offline.Frozen(container.Owner)) return;
+        if (world.Characters.TryResolveNext(take.Character, out int takerSlot)
+            && Factions.ClanShield.ShieldsProperty(world, cold, container.Owner, world.Characters.Next[takerSlot].Position))
+            return;
 
         var storage = container.Contents!;
         if (take.Index < 0 || take.Index >= storage.Items.Count) return;
@@ -3695,6 +4043,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (Caught(world, container, take.Character, room))
         {
             item.Mark = mark;
+            if (!room) PostNoRoom(world, cold, item);
             Crime.GoodsTakenObservers.Report(world, take.Character, container.Owner, CharacterId.None, take.Site, item.Record, wanted, caught: true);
             return;
         }
@@ -3705,7 +4054,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (storage.Items.Contains(item)) item.Mark = mark;   // what stayed keeps its mark
         if (worn) Assembly?.RefreshEquipment(cold);
         if (moved > 0) world.Machines.Touch();
+        else PostNoRoom(world, cold, item);
     }
+
+    /// <summary>
+    /// Tells the player that the character <paramref name="cold"/> has no room for the item a right click would have moved to it (the original's
+    /// "No room for that item.", result 2 of <c>FUN_140713d20</c>, whatever window the item comes out of).
+    /// </summary>
+    static void PostNoRoom(World world, CharacterCold cold, ItemInstance item) =>
+        world.PostAbout(cold, $"{world.ShownName(cold, ShownPlace.Notice)} has no room for {item.ShownName()}.");
 
     /// <summary>
     /// The crime side of a take out of <paramref name="container"/>: the Theft and the steal roll (<see cref="Crime.CrimeSystem.Steal"/>), or the
@@ -3723,13 +4080,16 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// The complete machine at <paramref name="site"/> when <paramref name="who"/> (one of the player's characters) may move items in and out of it
     /// from where it stands, the site's or the character's being the source (<paramref name="fromSite"/>); posts "Out of trading range." when it is
-    /// too far. For the held item (<see cref="PlayerState.Held"/>).
+    /// too far, unless <paramref name="quiet"/>. For the held item (<see cref="PlayerState.Held"/>).
     /// </summary>
-    internal Machine? Reach(World world, CharacterId who, string site, bool fromSite, out CharacterCold? cold)
+    internal Machine? Reach(World world, CharacterId who, string site, bool fromSite, out CharacterCold? cold, bool quiet = false)
     {
         cold = null;
-        if (Site(world, site) is not { Complete: true } built || Ensure(world, built) is not { } m || !Near(world, who, built, fromSite, out var c))
+        if (Site(world, site) is not { Complete: true } built || Ensure(world, built) is not { } m
+            || !Near(world, who, built, fromSite, out var c, quiet))
+        {
             return null;
+        }
 
         cold = c;
         return m;
@@ -3762,7 +4122,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
         // A worn item re-dresses the character, so a weapon put away leaves its hand (#761).
         bool worn = InventoryCommands.IsEquipmentSection(item.Section);
-        bool moved = put.Slot >= 0 ? PutInInput(m, owner, item, put) : PutInStorage(world, m, owner, item, put);
+        bool moved = put.Slot >= 0 ? PutInInput(world, m, owner, item, put) : PutInStorage(world, m, owner, item, put);
         if (!moved) return;
 
         world.Machines.Touch();
@@ -3770,14 +4130,19 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
-    /// Puts units of an item into the machine's input slot of its record, as many as it has room for. False when nothing moved.
+    /// Puts units of an item into the machine's input slot of its record, as many as it has room for (<see cref="NoRoomThere"/> when it
+    /// is full). False when nothing moved.
     /// </summary>
-    static bool PutInInput(Machine m, Inventory owner, ItemInstance item, PutInMachine put)
+    static bool PutInInput(World world, Machine m, Inventory owner, ItemInstance item, PutInMachine put)
     {
         if (put.Slot >= m.Inputs.Length || m.Inputs[put.Slot] is not { } input || !input.Takes(item.Record)) return false;
         int room = input.Recipe.Capacity - input.Count;
         int n = Math.Min(room, put.Count > 0 ? Math.Min(put.Count, item.Quantity) : item.Quantity);
-        if (n <= 0) return false;
+        if (n <= 0)
+        {
+            world.Post(put, NoRoomThere);
+            return false;
+        }
 
         input.Count += n;
         item.Quantity -= n;
@@ -3799,7 +4164,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return false;
         }
 
-        return PutInGrid(owner, item, storage, put, Player.HeldItemTheft.StoreMark(world, put.Site, item));
+        if (world.Players.SeatOf(put) is not { } seat) return false;
+
+        return PutInGrid(world, owner, item, storage, put, Player.HeldItemTheft.StoreMark(world, seat, put.Site, item));
     }
 
     /// <summary>
@@ -3821,9 +4188,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return;
         var goods = TownGoods(take.Site);
         int owner = goods?.Owner ?? site.Owner;
+        if (!world.Players.MayUse(cold, site) && world.Characters.TryResolveNext(take.Character, out int takerSlot)
+            && Factions.ClanShield.ShieldsProperty(world, cold, owner, world.Characters.Next[takerSlot].Position))
+            return;
         var (record, wanted) = world.GoodsTakenObservers.Active && owner >= 0 ? Wanted(m, take) : ("", 0);
-        if (CaughtTaking(world, goods, take.Character, cold, with => RoomFor(world, m, cold, take, with), out var mark))
+        bool room = true;
+        if (CaughtTaking(world, goods, take.Character, cold, with => room = RoomFor(world, m, cold, take, with), out var mark))
         {
+            var refused = room ? null : take.Slot == -1 ? m.Storage!.Items[take.Index] : _items.Create(Wanted(m, take).Record, 1);
+            if (refused is not null) PostNoRoom(world, cold, refused);
             if (wanted > 0)
                 Crime.GoodsTakenObservers.Report(world, take.Character, owner, CharacterId.None, take.Site, record, wanted, true);
             return;
@@ -3893,7 +4266,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
         if (take.Slot == -2 && m.Craft is { } craft)
         {
-            TakeCrafted(world, m, craft, root, take.Index, take.Count, BagFirst(world, cold, take));
+            TakeCrafted(world, craft, cold, take, mark, BagFirst(world, cold, take));
             return;
         }
 
@@ -3903,8 +4276,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (take.Count > 0) held.Count = Math.Min(held.Count, take.Count);
         if (held.Count <= 0 || _items.Create(held.Item, held.Count) is not { } made) return;
         made.Mark = mark;
-        int moved = Placed(root, made, BagFirst(world, cold, take));
-        if (moved <= 0) return;
+        int moved = Placed(root, made, BagFirst(world, cold, take), InventoryCommands.MainClosed(cold));
+        if (moved <= 0)
+        {
+            PostNoRoom(world, cold, made);
+            return;
+        }
         if (take.Slot == -2) m.Output!.Count -= moved;
         else if (m.Inputs[take.Slot].Strays.Count > 0) m.Inputs[take.Slot].TakeStray(held.Item, moved);
         else m.Inputs[take.Slot].Count -= moved;
@@ -3944,12 +4321,13 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (_items.Create(record, 1) is not { } unit) return true;
 
         unit.Mark = mark;
-        return cold.Inventory!.HasRoomFor(unit);
+        return cold.Inventory!.HasRoomFor(unit, InventoryCommands.MainClosed(cold));
     }
 
     /// <summary>
-    /// Takes an item out of a machine's storage grid into the character's inventory (what does not fit stays in the storage, money a player's
-    /// character takes becomes cats); the units taken get <paramref name="mark"/> when it is a theft (<see cref="CaughtTaking"/>).
+    /// Takes an item out of a machine's storage grid into the character's inventory (what does not fit stays in the storage,
+    /// <see cref="PostNoRoom"/> when nothing fits; money a player's character takes becomes cats); the units taken get <paramref name="mark"/> when
+    /// it is a theft (<see cref="CaughtTaking"/>).
     /// </summary>
     void TakeStored(World world, Machine m, CharacterCold cold, TakeFromMachine take, StolenMark mark)
     {
@@ -3963,6 +4341,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         int moved = TakeInto(world, storage, item, InventoryCommands.ClickCount(item, take.Count), cold, BagFirst(world, cold, take), out bool worn);
         if (storage.Items.Contains(item)) item.Mark = kept;   // what stayed keeps its mark
         if (moved > 0) world.Machines.Touch();
+        else PostNoRoom(world, cold, item);
         if (worn) Assembly?.RefreshEquipment(cold);
     }
 

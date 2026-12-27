@@ -31,6 +31,8 @@ public sealed partial class MedicalState
             p.WasDown = false;
         }
         _wounds.Clear();
+        ExtraBloodLoss = 0;
+        Bleeding = 0;
         Blood = Capacity(ctx);
         BloodKo = false;
         KoTimer = 0;
@@ -54,6 +56,7 @@ public sealed partial class MedicalState
 
         Dead = false;
         DeathUnreported = false;
+        DeathCharged = false;
         Decapitated = false;
         Cause = DeathCause.None;
         Heal(ctx);

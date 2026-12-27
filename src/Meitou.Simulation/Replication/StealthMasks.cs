@@ -1,4 +1,4 @@
-using Meitou.Data.Gameplay;
+using System.Collections.Concurrent;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Player;
 
@@ -38,9 +38,68 @@ internal sealed class StealthMasks
     public IReadOnlyList<Sneaker> Sneakers { get; }
 
     /// <summary>
+    /// Visibility by identity for the copies held in the faction and seat overlays.
+    /// </summary>
+    readonly Dictionary<CharacterId, Sneaker> _byId;
+
+    /// <summary>
+    /// The factions that may see some sneaker, by index.
+    /// </summary>
+    readonly HashSet<int> _seers;
+
+    /// <summary>
+    /// The lists of <see cref="VisibleTo"/> without their sneakers, by the whole list: what each faction that may see none of them gets, so that
+    /// factions given one list go on sharing one.
+    /// </summary>
+    readonly ConcurrentDictionary<IReadOnlyList<CharacterSnapshot>, IReadOnlyList<CharacterSnapshot>> _unmasked = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
     /// The masks of <paramref name="sneakers"/>.
     /// </summary>
-    StealthMasks(IReadOnlyList<Sneaker> sneakers) => Sneakers = sneakers;
+    StealthMasks(IReadOnlyList<Sneaker> sneakers)
+    {
+        Sneakers = sneakers;
+        _byId = sneakers.ToDictionary(static s => s.Character.Id);
+        _seers = [.. sneakers.SelectMany(static s => s.Side.Concat(s.Spotters))];
+    }
+
+    /// <summary>
+    /// Drops hidden characters from the sparse overlays too, including a previous inspection that outlasts detection. Any thread.
+    /// </summary>
+    public IReadOnlyList<CharacterSnapshot> VisibleTo(int faction, IReadOnlyList<CharacterSnapshot> characters)
+    {
+        if (Sneakers.Count == 0 || characters.Count == 0) return characters;
+
+        return _seers.Contains(faction) ? Unmasked(characters, faction) : _unmasked.GetOrAdd(characters, list => Unmasked(list, faction));
+    }
+
+    /// <summary>
+    /// <paramref name="characters"/> without the sneakers <paramref name="faction"/> may not see: the list itself when it has none.
+    /// </summary>
+    IReadOnlyList<CharacterSnapshot> Unmasked(IReadOnlyList<CharacterSnapshot> characters, int faction)
+    {
+        List<CharacterSnapshot>? visible = null;
+        for (int i = 0; i < characters.Count; i++)
+        {
+            var c = characters[i];
+            if (_byId.TryGetValue(c.Id, out var sneaker) && !Revealed(sneaker, faction, out _))
+                visible ??= [.. characters.Take(i)];
+            else
+                visible?.Add(c);
+        }
+
+        return visible ?? characters;
+    }
+
+    /// <summary>
+    /// Whether a faction receives the character and may also see its private stealth readings.
+    /// </summary>
+    static bool Revealed(Sneaker sneaker, int faction, out bool ownSide)
+    {
+        ownSide = sneaker.Side.Contains(faction);
+
+        return ownSide || sneaker.Spotters.Contains(faction);
+    }
 
     /// <summary>
     /// Whether a public character is masked: it is sneaking.
@@ -53,6 +112,7 @@ internal sealed class StealthMasks
     public static StealthMasks Find(ReplicationParts parts)
     {
         List<Sneaker>? sneakers = null;
+        Dictionary<int, List<int>>? sides = null;
         var world = parts.World;
         var table = world.Characters;
 
@@ -60,7 +120,9 @@ internal sealed class StealthMasks
         {
             if (parts.Character(slot) is not { } c || !IsMasked(c) || table.Cold(slot) is not { } cold) continue;
 
-            var side = SideOf(world, parts.Relations, cold);
+            sides ??= new Dictionary<int, List<int>>(world.Players.Factions.Count);
+            if (!sides.TryGetValue(cold.Faction, out var side)) sides[cold.Faction] = side = SideOf(world, cold.Faction);
+
             (sneakers ??= []).Add(new Sneaker(c, side, Spotters(world, cold, side)));
         }
 
@@ -74,8 +136,7 @@ internal sealed class StealthMasks
     {
         foreach (var s in Sneakers)
         {
-            if (s.Side.Contains(faction)) yield return (s.Character, true);
-            else if (s.Spotters.Contains(faction)) yield return (s.Character, false);
+            if (Revealed(s, faction, out bool ownSide)) yield return (s.Character, ownSide);
         }
     }
 
@@ -92,19 +153,9 @@ internal sealed class StealthMasks
     }
 
     /// <summary>
-    /// The human factions on <paramref name="cold"/>'s side: its own, permanent allies, and temporary coalition mates.
+    /// The human factions on the side of a sneaker of <paramref name="own"/>: its own, permanent allies, and temporary coalition mates.
     /// </summary>
-    static List<int> SideOf(World world, FactionRelations? relations, CharacterCold cold)
-    {
-        var side = new List<int>();
-
-        foreach (var faction in world.Players.Factions)
-        {
-            if (faction.Index == cold.Faction || relations?.IsTacticalAlly(faction.Index, cold.Faction) == true) side.Add(faction.Index);
-        }
-
-        return side;
-    }
+    static List<int> SideOf(World world, int own) => [.. world.Players.SideOf(own).Select(static f => f.Index)];
 
     /// <summary>
     /// The human factions off the sneaker's side that have a looker watching it at <see cref="StealthExposure.Detected"/> now.

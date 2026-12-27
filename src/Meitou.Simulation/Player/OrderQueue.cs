@@ -200,6 +200,16 @@ public sealed class OrderEntry(TaskType row, IOrderOwner owner)
     /// A remote player's proposed route for the move's first path request. Not saved.
     /// </summary>
     internal byte[]? MoveRoute { get; set; }
+
+    /// <summary>
+    /// The common route for the first path requests of one squad click. Consumed on submission.
+    /// </summary>
+    internal SquadRoute? SquadRoute { get; set; }
+
+    /// <summary>
+    /// Pace shared only while running this move. Independent of the HUD's persistent speed mode.
+    /// </summary>
+    internal int RunGroup { get; set; } = -1;
     /// <summary>
     /// The owner's own data for the order (null: none); see <see cref="IOrderOwner.SaveKind"/> for how it is saved.
     /// </summary>
@@ -289,6 +299,18 @@ public sealed class OrderEntry(TaskType row, IOrderOwner owner)
 public sealed class OrderQueue : IReadOnlyList<OrderEntry>
 {
     /// <summary>
+    /// Where a server's characters stop taking queued orders (<see cref="Most"/>; engine choice: far more than a planned route needs).
+    /// </summary>
+    const int MaxOnServer = 100;
+
+    /// <summary>
+    /// The one way to ask how many orders a character's queue takes with Shift, the one in hand included, and how many a load takes into the second
+    /// list: 100 on a server, no limit in single player, as in the original. A save writes the whole queue and the chooser ranks the whole second
+    /// list, so without a limit one player holding Shift under an automatic clicker stops a server at its saves, and for good after a restart.
+    /// </summary>
+    internal static int Most(World world) => world.Settings.Server is null ? int.MaxValue : MaxOnServer;
+
+    /// <summary>
     /// The orders, the front first.
     /// </summary>
     readonly List<OrderEntry> _entries = [];
@@ -309,6 +331,53 @@ public sealed class OrderQueue : IReadOnlyList<OrderEntry>
     /// Empties the queue.
     /// </summary>
     public void Clear() => _entries.Clear();
+
+    /// <summary>
+    /// Shifts every nonzero <see cref="OrderEntry.Point"/> and <see cref="OrderEntry.TaskPoint"/> by <paramref name="delta"/> so active and queued
+    /// move orders stay aligned across a world coordinate shift. Never called in normal play.
+    /// </summary>
+    public void ShiftPoints(Vector3 delta)
+    {
+        for (int i = 0; i < _entries.Count; i++)
+        {
+            var e = _entries[i];
+            if (e.Point == Vector3.Zero && e.TaskPoint == Vector3.Zero) continue;
+            _entries[i] = ShiftEntry(e, delta);
+        }
+    }
+
+    /// <summary>
+    /// Returns a copy of <paramref name="e"/> with nonzero <see cref="OrderEntry.Point"/> and <see cref="OrderEntry.TaskPoint"/> shifted by
+    /// <paramref name="delta"/>. Preserves metadata (<see cref="OrderEntry.RunGroup"/>, <see cref="OrderEntry.Seat"/>,
+    /// <see cref="OrderEntry.ArrivalGroup"/>); drops unconsumed <see cref="OrderEntry.MoveRoute"/> and <see cref="OrderEntry.SquadRoute"/>
+    /// because they hold pre-shift world coordinates.
+    /// </summary>
+    internal static OrderEntry ShiftEntry(OrderEntry e, Vector3 delta)
+    {
+        if (e.Point == Vector3.Zero && e.TaskPoint == Vector3.Zero) return e;
+        return new OrderEntry(e.Row, e.Owner)
+        {
+            Target = e.Target,
+            Site = e.Site,
+            Point = e.Point == Vector3.Zero ? Vector3.Zero : e.Point + delta,
+            TaskPoint = e.TaskPoint == Vector3.Zero ? Vector3.Zero : e.TaskPoint + delta,
+            Facing = e.Facing,
+            RunGroup = e.RunGroup,
+            Detail = e.Detail,
+            Reach = e.Reach,
+            Seat = e.Seat,
+            Started = e.Started,
+            Tried = e.Tried,
+            RowRuns = e.RowRuns,
+            Planned = e.Planned,
+            Spent = e.Spent,
+            Ran = e.Ran,
+            Interrupts = e.Interrupts,
+            Forced = e.Forced,
+            Awaits = e.Awaits,
+            ArrivalGroup = e.ArrivalGroup,
+        };
+    }
     /// <summary>
     /// Adds an order at the back.
     /// </summary>
@@ -374,7 +443,7 @@ public static class PlayerOrders
     /// Gives a character an order (serial phases only): without <paramref name="queued"/> the queue is cleared first; the order is queued and, at the
     /// front, started when it can run, else its failure text is shown (<paramref name="show"/>). The character's task is left alone while the order
     /// cannot run. Any character takes orders; an NPC's front starts only while its chooser runs (<see cref="DecisionSystem.TakesOrders"/>), else it
-    /// waits queued. Returns the check of the front.
+    /// waits queued. A queued order past <see cref="OrderQueue.Most"/> is refused: nothing is queued. Returns the check of the front.
     /// </summary>
     public static OrderCheck Give(World world, int slot, OrderEntry order, bool queued, bool show = true)
     {
@@ -390,6 +459,7 @@ public static class PlayerOrders
         else
         {
             Settle(world, slot);
+            if (Full(world, cold)) return OrderCheck.Blocked();
         }
 
         if (order.MoveRoute is null && world.SystemOf<MovementSystem>() is { } movement
@@ -405,6 +475,11 @@ public static class PlayerOrders
 
         return check;
     }
+
+    /// <summary>
+    /// Whether the character's queue takes no more orders given with Shift (<see cref="OrderQueue.Most"/>).
+    /// </summary>
+    internal static bool Full(World world, CharacterCold cold) => cold.OrderQueue.Count >= OrderQueue.Most(world);
 
     /// <summary>
     /// Pushes an order to the front of the character's queue (serial phases; <c>AI::forceOrderInsert</c> <c>FUN_140507cd0</c> → <c>FUN_14050b6a0</c>,
@@ -510,6 +585,8 @@ public static class PlayerOrders
     /// </summary>
     public static void Stop(World world, int slot, CharacterCold cold)
     {
+        if (world.Christmas.Rider?.Slot == slot) world.Sleigh.Hover();
+
         Wipe(cold);
         TaskStart.End(world, slot, TaskEnd.Stopped);
         cold.FollowOrder = CharacterId.None;
@@ -521,7 +598,9 @@ public static class PlayerOrders
     /// (<see cref="Threatened"/>), and no failing list B entry leaves its plan without a step (<see cref="ListTests.OrderBlocked"/>). An order the
     /// owner finds gone whose target resolves to nothing waits blocked instead where its plan fails on that (<see cref="ListTests.BlockedOnGone"/>).
     /// An order that would harm a human faction mutual war keeps the character's from waits blocked (<see cref="Factions.ClanShield.Refusal"/>), and
-    /// so does an Attack Unprovoked that would declare war, given by a player who may not (<see cref="Factions.Leadership.Refusal"/>).
+    /// so does an Attack Unprovoked that would declare war, given by a player who may not (<see cref="Factions.Leadership.Refusal"/>). An order its
+    /// owner blocks without a reason gives the line of the list B entry its plan fails on, as the original says it whatever else is wrong;
+    /// one carried or out cold says nothing (<see cref="OrderStep.Down"/>).
     /// </summary>
     public static OrderCheck CanRun(World world, int slot, OrderEntry order)
     {
@@ -535,6 +614,9 @@ public static class PlayerOrders
         var own = order.Owner.CanRun(world, slot, order);
         if (own.Verdict == OrderVerdict.Gone && ListTests.BlockedOnGone(world, slot, order, out string? gone))
             return OrderCheck.Blocked(gone is null ? null : Loc.Tr(gone));
+        if (own is { Verdict: OrderVerdict.Blocked, Why: null } && !OrderStep.Down(cold)
+            && ListTests.OrderBlocked(world, slot, order, out string? fails) && fails is not null)
+            return OrderCheck.Blocked(Loc.Tr(fails));
         if (!own.CanRun) return own;
         if (Threatened(world, slot, order.Row)) return OrderCheck.Blocked();
 
@@ -603,8 +685,19 @@ public static class PlayerOrders
         var q = world.Characters.Cold(slot)!.OrderQueue;
         if (q.Front is not { Started: true } front || Runs(world, slot, front)) return;
 
+        bool stands = StandsOver(world, slot, front);
         Leave(world, slot, front);
+        if (stands) TaskStart.End(world, slot, TaskEnd.Done);
     }
+
+    /// <summary>
+    /// Whether the character still stands in place (<see cref="CharacterTask.Idle"/>) for a started order whose act-out is done: a get-up whose hold
+    /// is over, an item taken at its feet. No system takes a character off that stand, so it ends as its order leaves
+    /// (<see cref="TaskStart.End"/>): left running, its order provenance would outlive the order, and the chooser would neither be asked again
+    /// (<see cref="DecisionSystem.GoalsComeFirst"/>) nor start a goal over it (<see cref="PlayerSideHold.OwnsTask"/>). A pure read.
+    /// </summary>
+    static bool StandsOver(World world, int slot, OrderEntry order) =>
+        (CharacterTask)world.Characters.Next[slot].Task == CharacterTask.Idle && ActsOut(world, slot, order) && !Runs(world, slot, order);
 
     /// <summary>
     /// The front's task ended: a repeating order (<see cref="IOrderOwner.Repeats"/>) waits unstarted at the front for its next step; else a move
@@ -626,7 +719,7 @@ public static class PlayerOrders
 
     /// <summary>
     /// Tries the front: gone ones leave, a blocked one stays (its text shown with <paramref name="show"/> the first time), one that can run starts;
-    /// one whose start leaves nothing running leaves.
+    /// one whose start leaves nothing running leaves, a stand in place already over with it (<see cref="StandsOver"/>).
     /// </summary>
     static OrderCheck TryFront(World world, int slot, bool show)
     {
@@ -658,7 +751,9 @@ public static class PlayerOrders
                 front.MoveRoute = null;
             }
             if (q.Front != front || Runs(world, slot, front)) return check;
+            bool stands = StandsOver(world, slot, front);
             q.PopFront();
+            if (stands) TaskStart.End(world, slot, TaskEnd.Done);
         }
         return OrderCheck.Gone;
     }
@@ -929,6 +1024,7 @@ public static class PlayerOrders
         // A start that left nothing running (a get-up in a bed) is over, as such a front leaves the queue. Engine choice: it is spent whatever its
         // row, as a body order (GetUp, Aoeu, StumbleTaskForced, GetOutOfBed) whose list A still holds would win every look and start nothing.
         if (Runs(world, slot, entry)) return;
+        if (StandsOver(world, slot, entry)) TaskStart.End(world, slot, TaskEnd.Done);
         entry.Started = false;
         entry.Spent = true;
     }

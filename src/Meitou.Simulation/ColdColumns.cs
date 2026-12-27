@@ -122,6 +122,10 @@ enum ColdColumn
     /// </summary>
     Carrying,
     /// <summary>
+    /// Has someone to lift, loot or knock out: <see cref="CharacterCold.CarryTarget"/> names someone, 1 or 0 (it may be left from an old task).
+    /// </summary>
+    CarryTarget,
+    /// <summary>
     /// Pending non-lying <see cref="CharacterCold.BodyEvents"/>: 1 or 0.
     /// </summary>
     BodyEvent,
@@ -137,6 +141,10 @@ enum ColdColumn
     /// Medical posture bitmask (<see cref="PostureBits"/>): down, dead, staying low, unreported death, collapsed limb.
     /// </summary>
     Posture,
+    /// <summary>
+    /// Has died: <see cref="CharacterCold.DiedTick"/> is set, 1 or 0.
+    /// </summary>
+    Died,
     /// <summary>
     /// <see cref="CharacterCold.InSomething"/> cast to byte (0 = None).
     /// </summary>
@@ -170,9 +178,8 @@ enum ColdColumn
     /// </summary>
     Sneaking,
     /// <summary>
-    /// Character has a pending ragdoll impulse, slide, remote ragdoll or saved ragdoll (<see cref="CharacterCold.Blow"/>,
-    /// <see cref="CharacterCold.Strike"/>, <see cref="CharacterCold.Launch"/>, <see cref="CharacterCold.Slide"/>, <see cref="CharacterCold.Remote"/>):
-    /// 1 or 0.
+    /// Character has a pending impulse, slide, remote or saved ragdoll, or active parts in <see cref="CharacterCold.RagdollView"/>. A proxy server
+    /// has no limb bodies, so the last published parts keep the slot in the sweep until it can publish the recovery.
     /// </summary>
     RagdollInput,
 }
@@ -341,10 +348,12 @@ sealed class ColdColumns
             || cold.Ai is { WorkPost: not null } or { WorkOperate: not null } or { CollectFrom: not null } or { FillTo: not null }
                 or { PretendAt: not null }),
         ColdColumn.Carrying => Bit(!cold.Carrying.IsNone),
+        ColdColumn.CarryTarget => Bit(!cold.CarryTarget.IsNone),
         ColdColumn.BodyEvent => Bit((cold.BodyEvents & ~Combat.BodyEvents.Lying) != 0),
         ColdColumn.CarriedLight => Bit(cold.Appearance is { Lights.Count: > 0 }),
         ColdColumn.BuildSite => Bit(cold.BuildSite is not null),
         ColdColumn.Posture => PostureOf(cold.Medical),
+        ColdColumn.Died => cold.DiedTick >= 0 ? (byte)1 : (byte)0,
         ColdColumn.Held => (byte)cold.InSomething,
         ColdColumn.CageWork => Bit(!cold.Freeing.IsNone || cold.EnteringCage is not null),
         ColdColumn.Sitting => Bit(cold.Ai is { SitClip: not null }),
@@ -354,7 +363,8 @@ sealed class ColdColumns
         ColdColumn.FollowMeDirty => 1,
         ColdColumn.Sneaking => Bit((cold.Orders & Player.CharacterOrders.Sneak) != 0),
         ColdColumn.RagdollInput => Bit(cold.Blow is not null || cold.Strike is not null || cold.Launch is not null
-            || cold.Slide != System.Numerics.Vector3.Zero || cold.Remote is not null || cold.Save?.Ragdoll is not null),
+            || cold.Slide != System.Numerics.Vector3.Zero || cold.Remote is not null || cold.Save?.Ragdoll is not null
+            || cold.RagdollView is { Parts: not Ragdolls.RagdollPart.None }),
         _ => throw new ArgumentOutOfRangeException(nameof(column)),
     };
 

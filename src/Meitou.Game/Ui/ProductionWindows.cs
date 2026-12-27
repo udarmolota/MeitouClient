@@ -499,8 +499,8 @@ sealed class ProductionWindows(PlayerInterface player)
     }
 
     /// <summary>
-    /// The original's generic container window: caption STORAGE, the limited item as heading, and Max Capacity (red "(Full)" once the stack is
-    /// full).
+    /// The original's generic container window: caption STORAGE, what a limited storage holds as heading, and for one limited to a single item Max
+    /// Capacity (red "(Full)" once the stack is full) in ARRANGE's place (<see cref="MachineData.StorageWindow"/>).
     /// </summary>
     void BindStorageScreen(string id, MachineSnapshot? m, UiBindings b)
     {
@@ -522,11 +522,7 @@ sealed class ProductionWindows(PlayerInterface player)
 
         b.Disabled.Remove("ArrangeButton");
         if (m is { StorageCapacity: > 0 }) b.Hidden.Add("ArrangeButton");
-        else
-        {
-            b.Actions["ArrangeButton"] = "ArrangeButton";
-            b.Hidden.Add("TypeText");
-        }
+        else b.Actions["ArrangeButton"] = "ArrangeButton";
 
         if (m?.StorageSize is { } size)
         {
@@ -753,6 +749,7 @@ sealed class ProductionWindows(PlayerInterface player)
         if (MachineKind(id) is "bench" or "storage")
         {
             AddStorageGrid(id, controls, m);
+            AddDecayWarning(controls, m.Site);
             return;
         }
 
@@ -765,6 +762,30 @@ sealed class ProductionWindows(PlayerInterface player)
         }
 
         AddOutputSlot(controls, m);
+        AddDecayWarning(controls, m.Site);
+    }
+
+    /// <summary>
+    /// Adds a decay warning strip beneath a container or machine window when its site has an active server expiry deadline.
+    /// </summary>
+    void AddDecayWarning(List<UiControl> controls, string siteId)
+    {
+        if (Building.SiteExpiry.ContainerWarning(player, siteId) is not { } warning) return;
+        if (controls.FirstOrDefault(c => c.Type == "Window") is not { } win) return;
+
+        float h = 24f * player.UiScale;
+        var bounds = new UiRect(win.Bounds.X, win.Bounds.Y + win.Bounds.Height + 2f * player.UiScale, win.Bounds.Width, h);
+        var props = new Dictionary<string, string>
+        {
+            ["FontName"] = "Kenshi_StandardFont_Medium",
+            ["FontPixels"] = Math.Max(8, (int)MathF.Round(12f * player.UiScale)).ToString(CultureInfo.InvariantCulture),
+            ["TextAlign"] = "Center",
+            ["TextColour"] = "1 0.80 0.42",
+            [UiTooltips.Type] = "0",
+            [UiTooltips.Text] = warning.Tooltip,
+        };
+        controls.Add(new(Building.SiteExpiry.ContainerBannerName, "TextBox", bounds, warning.Text, "", "", true, props,
+            new Vector4(0.18f, 0.11f, 0.05f, 0.94f), Pickable: true, Clip: null));
     }
 
     /// <summary>
@@ -1375,6 +1396,12 @@ sealed class ProductionWindows(PlayerInterface player)
                 status = m.Status switch { 2 => "Working", 1 => "Output full", _ => "Idle" };
                 bad = m.Status == 1;
             }
+        }
+        else if (m is { Function: MachineData.MineFunction or MachineData.RefineryFunction, Efficiency: { } idle })
+        {
+            // A ProductionBuilding that makes nothing (Verified, the factory FUN_14057cc70 makes one of function 1 and 4 whatever it makes) reads
+            // the same chain; without an output operate (FUN_140298700) never sets its status to 0, so an empty input shows no Out of resource.
+            (status, bad) = ProductionStatus(m.Status, idle);
         }
     }
 
@@ -2265,9 +2292,10 @@ sealed class ProductionWindows(PlayerInterface player)
                 ingredients.Add(new(item, per.ToString("0.##", CultureInfo.InvariantCulture), PlayerInterface.MainColour));
         }
 
-        var rows = new List<PlayerInterface.HudLine> { new(Loc.Tr("State:"), Loc.Tr("In production...")) };
+        bool paused = craft.BillAt(index)?.Active == false;
+        var rows = new List<PlayerInterface.HudLine> { new(Loc.Tr("State:"), paused ? Loc.Tr("Paused") : Loc.Tr("In production...")) };
         string? status = Machine(site)?.Status switch { 0 => "Out of resources", 1 => "Output full", 3 => "Upgrade required", _ => null };
-        if (status is not null) rows.Add(new(Loc.Tr("State:"), Loc.Tr(status), ValueColour: PlayerInterface.BadColour));
+        if (!paused && status is not null) rows.Add(new(Loc.Tr("State:"), Loc.Tr(status), ValueColour: PlayerInterface.BadColour));
 
         float left = (int)(hours * (1 - progress) * 10) * 0.1f;
         rows.Add(new(Loc.Tr("ETA:"), (left == 0 ? "<" : "") + Loc.Plural("{1,num} hr", "{1,num} hrs", (int)left, left)));
@@ -2311,6 +2339,25 @@ sealed class ProductionWindows(PlayerInterface player)
         var (first, second) = BuildCraftOptionLines(site, option);
         DatapanelLines(controls, "QueueDescriptionPanel1", first);
         DatapanelLines(controls, "QueueDescriptionPanel2", second);
+    }
+
+    /// <summary>
+    /// Full item tooltip at the bill's predicted quality or weapon model.
+    /// </summary>
+    internal List<PlayerInterface.HudLine> BuildBillItemLines(string site, int index, CraftOptionView option)
+    {
+        if (option.Product is not { } product) return BuildCraftOptionLines(site, option).Right;
+
+        var smith = player.Session.CurrentSnapshot.Smiths.GetValueOrDefault(site);
+        var tip = ProductTip(option, product, smith);
+        if (option.Kind == CraftKind.Weapon && smith is not null && index < smith.Entries.Count && smith.Entries[index] is { } prediction
+            && prediction.ModelId is { } model)
+            tip = tip with { Material = model, Level = prediction.ModelLevel };
+
+        var lines = player.TooltipRuntime.ItemLines(tip).Select(PanelLine).ToList();
+        lines.AddRange(CraftCostLines(option));
+        if (smith is not null) AddSmithLines(lines, option, smith);
+        return lines;
     }
 
     /// <summary>
