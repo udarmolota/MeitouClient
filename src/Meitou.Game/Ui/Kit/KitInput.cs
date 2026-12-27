@@ -681,10 +681,22 @@ internal sealed class KitInput
     #region Widget Helpers
 
     /// <summary>
-    /// The one way to test whether the pointer hovers <paramref name="rect"/> without a blocking window or active scrollbar drag, where the rect is
-    /// visible (<see cref="PointerIn"/>).
+    /// How far past its drawn rectangle a widget still takes the pointer, in pixels: set by the phone layout around its rails' buttons, which are
+    /// lower than a finger is wide (<see cref="Hud.MobileHud.BeginRail"/>); zero for everything else.
     /// </summary>
-    public bool Hovers(UiRect rect) => !BlockedByWindow && _scrollDragId == 0 && PointerIn(rect);
+    internal (float Left, float Right, float Vertical) Reach { get; set; }
+
+    /// <summary>
+    /// <paramref name="rect"/> with the current <see cref="Reach"/> around it.
+    /// </summary>
+    internal UiRect Reached(UiRect rect) => new(rect.X - Reach.Left, rect.Y - Reach.Vertical, rect.Width + Reach.Left + Reach.Right,
+        rect.Height + Reach.Vertical * 2f);
+
+    /// <summary>
+    /// The one way to test whether the pointer hovers <paramref name="rect"/> (with <see cref="Reach"/> around it) without a blocking window or
+    /// active scrollbar drag, where the rect is visible (<see cref="PointerIn"/>).
+    /// </summary>
+    public bool Hovers(UiRect rect) => !BlockedByWindow && _scrollDragId == 0 && PointerIn(Reached(rect));
 
     /// <summary>
     /// The one way to test whether the pointer is over <paramref name="rect"/> where it is drawn: inside the rect and inside the clip it is drawn

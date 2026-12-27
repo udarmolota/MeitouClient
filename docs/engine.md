@@ -117,6 +117,12 @@ threads beside it; below-normal against normal, interleaved): suspensions up to 
 threads 48 suspensions of 0.4-2.9 s (92 s in all) against none over 32 ms. Without the load the same build still had single 0.87-1.05 s ones. On
 4 cores (affinity) without the load neither had any over 15 ms, frame times equal. Which thread held the stop was inferred (every thread's stack
 frozen at once, the streaming threads below normal), not seen.
+**Heap watch** (`HeapWatch`, the Vulkan host, only under 12 GB of memory, `ShortMemory`): a background gen2 once the heap has grown 256 MB since the
+last one, and a `memory    the heap grew` log line with the allocations and the streaming state when it grows 512 MB within 30 s. **Observed**
+(2026-12-27, headless, Medium, 95 s across the Border Zone at speed 5 from an empty impostor cache, 7 GB `GCTotalPhysicalMemory`, workstation GC,
+one run each, together with the impostor filter's thread limit): heap at the end 2375 to 2060 MB, working set 2.94 to 2.62 GB, three collections
+started by it, no pause over 43 ms; frame times not measured. The reason was a Galaxy S23 (8 GB) killed by Android as its heap went from 2.0 to
+3.2 GB in 30 s of travel; that jump was not reproduced.
 **Metal idle trim** (`MetalGameLoop.TrimManagedHeap`, at most once a minute, after 2 s of quiet streaming or with the heap past 4 GB): a blocking,
 compacting collection (LOH too) only where the title, a menu, a loading screen or the exit covers it; in play a background one. **Observed**
 (2026-11-25, Mac mini M6, Metal, save `bench-bases-2026-10-27`, High): with the heap past 4 GB compacting in play, the heap sat at 4.1-4.6 GB

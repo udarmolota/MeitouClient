@@ -10,8 +10,9 @@ namespace Meitou.Game.Ui.Hud;
 
 /// <summary>
 /// The left half of the phone layout (<see cref="MobileHud"/>): instead of the <see cref="InspectorDock"/>, a small card at the bottom left with the
-/// lead character's name, health word and State/Goal/Encumbrance rows, and a rail on the left edge: on top the launcher's keys Esc, Shift, F5, Alt,
-/// Ctrl and X (<see cref="MobileKeys"/>; all but Esc and F5 are down while a finger is on them), then buttons that open the inspector's parts larger,
+/// lead character's name, health word and State/Goal/Encumbrance rows, and a rail on the left edge: on top the launcher's keys Esc, Shift, Alt,
+/// Ctrl and X, with F5 beside Esc (<see cref="MobileKeys"/>; all but Esc and F5 are down while a finger is on them), then buttons that open the inspector's
+/// parts larger,
 /// one at a time: Body (the medical column) and Stats (the stat rows with the Stats &amp; Vitals drawer's content). A focused building shows the
 /// regular inspector's panel, its content larger. A panel closes with its cross, its rail button again, or Esc.
 /// </summary>
@@ -169,9 +170,15 @@ internal sealed class MobileInspector(MobileIcons icons)
         float buildingTop = viewportH - MobileHud.Margin * s - BuildingHeight * s / MobileHud.Enlarge;
         float bottom = MathF.Min(cardTop - KatanaRise * s, buildingTop) - MobileHud.Margin * s;
         return MobileKeys.Available
-            ? MobileHud.RailLayout(MobileHud.Margin * s, top, bottom, 8, 0f, s)
+            ? MobileHud.RailLayout(MobileHud.Margin * s, top, bottom, 7, 0f, s)
             : MobileHud.RailLayout(MobileHud.Margin * s, top, bottom, 2, 0f, s);
     }
+
+    /// <summary>
+    /// The right edge of what the rail has at the top of the screen, F5 with the keys, in pixels: the floor stepper stands beside it.
+    /// </summary>
+    internal static float TopRowRight(float s) =>
+        (MobileHud.Margin + MobileHud.RailWidth + (MobileKeys.Available ? MobileHud.RailGap + MobileHud.RailWidth : 0f)) * s;
 
     /// <summary>
     /// Build mode's rail, where the rest of the HUD is away: the keys, and under them, side by side, the two that turn the building held,
@@ -187,8 +194,8 @@ internal sealed class MobileInspector(MobileIcons icons)
 
         float bottom = (selector.Height > 0f ? selector.Y : viewportH) - MobileHud.Margin * s;
         float margin = MobileHud.Margin * s, gap = MobileHud.RailGap * s;
-        // Six rows: the five keys on the rail, the turn keys on a plate of their own below it (one more gap, and the space between).
-        var (area, buttonH) = MobileHud.RailLayout(margin, MobileHud.TopLine(player), bottom, 6, MobileHud.RailGap + KeysGap, s);
+        // Five rows: the four keys on the rail, the turn keys on a plate of their own below it (one more gap, and the space between).
+        var (area, buttonH) = MobileHud.RailLayout(margin, MobileHud.TopLine(player), bottom, 5, MobileHud.RailGap + KeysGap, s);
         float turnH = buttonH + gap * 2f;
         DrawRailPlate(canvas, player, area with { Height = area.Height - turnH - KeysGap * s }, buttonH, s, attackKey: false);
 
@@ -196,11 +203,13 @@ internal sealed class MobileInspector(MobileIcons icons)
         var turnR = new UiRect(area.X, area.Y + area.Height - turnH, width * 2f + gap * 3f, turnH);
         canvas.Plate(turnR);
         canvas.Input.RegisterHitArea(turnR);
+        canvas.Input.Reach = (gap * 0.5f, gap * 0.5f, gap * 0.5f);
         var r = new UiRect(turnR.X + gap, turnR.Y + gap, width, buttonH);
         DrawTurnKey(canvas, 5, r, MobileKeys.Comma, player.Build.TurnHeld(right: false), s, DrawTurnLeftGlyph,
             ",", Loc.Tr("While building: turn the held building left."));
         DrawTurnKey(canvas, 6, r with { X = r.X + width + gap }, MobileKeys.Period, player.Build.TurnHeld(right: true), s, DrawTurnRightGlyph,
             ".", Loc.Tr("While building: turn the held building right."));
+        MobileHud.EndRail(canvas);
 
         canvas.Scale = prevScale;
     }
@@ -214,17 +223,18 @@ internal sealed class MobileInspector(MobileIcons icons)
         DrawPanelButton(canvas, player, 0, r, Panel.Body, Loc.Tr("Body"), MobileIcons.Icon.Body, s, !hasLead);
         r = r with { Y = r.Y + buttonH + MobileHud.RailGap * s };
         DrawPanelButton(canvas, player, 1, r, Panel.Stats, Loc.Tr("Stats"), MobileIcons.Icon.Stats, s, !hasLead);
+        MobileHud.EndRail(canvas);
     }
 
     /// <summary>
     /// Draws the rail's plate and, where they can be sent, its keys, X among them with <paramref name="attackKey"/>; returns the place of the first
-    /// button under them.
+    /// button under them. The rail stays begun (<see cref="MobileHud.BeginRail"/>).
     /// </summary>
     static UiRect DrawRailPlate(KitCanvas canvas, PlayerInterface player, UiRect railR, float buttonH, float s, bool attackKey)
     {
-        canvas.Plate(railR);
-        canvas.Input.RegisterHitArea(railR);
         MobileKeys.BeginZones();
+        if (MobileKeys.Available) DrawSaveKey(canvas, player, railR, buttonH, s);
+        MobileHud.BeginRail(canvas, railR, 0f, railR.X + railR.Width, s);
 
         float width = MobileHud.RailButton * s;
         var r = new UiRect(railR.X + (railR.Width - width) * 0.5f, railR.Y + MobileHud.RailGap * s, width, buttonH);
@@ -241,9 +251,8 @@ internal sealed class MobileInspector(MobileIcons icons)
     }
 
     /// <summary>
-    /// Draws the keys from <paramref name="r"/> down, one a <paramref name="step"/>; returns the place under them. Esc and F5 are pressed and
-    /// released; F5 with Shift, as the launcher's save key (the game's quicksave chord); Shift, Alt and Ctrl are down, lit, while a finger is
-    /// on them.
+    /// Draws the keys from <paramref name="r"/> down, one a <paramref name="step"/>; returns the place under them. Esc is pressed and released;
+    /// Shift, Alt and Ctrl are down, lit, while a finger is on them.
     /// </summary>
     static UiRect DrawKeys(KitCanvas canvas, KeyModifiers held, UiRect r, float step)
     {
@@ -251,14 +260,8 @@ internal sealed class MobileInspector(MobileIcons icons)
         if (canvas.ForgedButton(KitMotion.Id(0x3F5u, 0), r, "Esc", tooltip: escTip)) MobileKeys.Tap(MobileKeys.Escape);
         r = r with { Y = r.Y + step };
 
-        bool shift = held.HasFlag(KeyModifiers.Shift);
-        DrawHoldKey(canvas, 1, r, "Shift", MobileKeys.LeftShift, shift, "Shift",
+        DrawHoldKey(canvas, 1, r, "Shift", MobileKeys.LeftShift, held.HasFlag(KeyModifiers.Shift), "Shift",
             Loc.Tr("Hold and right click to queue orders one after another. Hold and click a character to add them to the selection."));
-        r = r with { Y = r.Y + step };
-
-        string saveTip = MobileKeyTips.Text(Loc.Tr("Quick save"),
-            Loc.Tr("Saves over the save you are playing, or into the quick save slot if it has none of its own."));
-        if (canvas.ForgedButton(KitMotion.Id(0x3F5u, 2), r, "F5", tooltip: saveTip)) QuickSave(shift);
         r = r with { Y = r.Y + step };
 
         DrawHoldKey(canvas, 3, r, "Alt", MobileKeys.LeftAlt, held.HasFlag(KeyModifiers.Alt), "Alt",
@@ -269,6 +272,24 @@ internal sealed class MobileInspector(MobileIcons icons)
             Loc.Tr("Hold and move the pointer to turn the camera. Hold and right click a fallen character to pick them up or put them down.");
         DrawHoldKey(canvas, 4, r, "Ctrl", MobileKeys.LeftControl, held.HasFlag(KeyModifiers.Ctrl), "Ctrl", ctrlTip);
         return r with { Y = r.Y + step };
+    }
+
+    /// <summary>
+    /// F5 on a plate of its own beside Esc, the rail's first button, so that the rail's own buttons are higher: pressed and released with Shift, as
+    /// the launcher's save key (the game's quicksave chord).
+    /// </summary>
+    static void DrawSaveKey(KitCanvas canvas, PlayerInterface player, UiRect railR, float buttonH, float s)
+    {
+        float gap = MobileHud.RailGap * s, railRight = railR.X + railR.Width;
+        var plate = new UiRect(railRight + gap, railR.Y, railR.Width, buttonH + gap * 2f);
+        MobileHud.BeginRail(canvas, plate, railRight, plate.X + plate.Width, s);
+
+        float width = MobileHud.RailButton * s;
+        var r = new UiRect(plate.X + (plate.Width - width) * 0.5f, plate.Y + gap, width, buttonH);
+        string tip = MobileKeyTips.Text(Loc.Tr("Quick save"),
+            Loc.Tr("Saves over the save you are playing, or into the quick save slot if it has none of its own."));
+        if (canvas.ForgedButton(KitMotion.Id(0x3F5u, 2), r, "F5", tooltip: tip)) QuickSave(player.HeldModifiers.HasFlag(KeyModifiers.Shift));
+        MobileHud.EndRail(canvas);
     }
 
     /// <summary>

@@ -87,9 +87,10 @@ internal static partial class MobileKeys
     public static void BeginZones() => Zones.Clear();
 
     /// <summary>
-    /// Adds a hold-down key drawn at <paramref name="rect"/>; its rail's hit area is registered already.
+    /// Adds a hold-down key drawn at <paramref name="rect"/>, held within the rail's <see cref="KitInput.Reach"/> around it; its rail's hit area
+    /// is registered already.
     /// </summary>
-    public static void AddZone(KitInput input, UiRect rect, int key) => Zones.Add((rect, key, input.HitRects.Count));
+    public static void AddZone(KitInput input, UiRect rect, int key) => Zones.Add((input.Reached(rect), key, input.HitRects.Count));
 
     /// <summary>
     /// Gives the launcher this frame's hold-down keys, without those a window or the right-click menu (among <paramref name="controls"/>)

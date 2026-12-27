@@ -34,6 +34,12 @@ public sealed class ImpostorAssembler
     static readonly ConcurrentDictionary<(int Frame, int Levels), ConcurrentBag<Scratch>> Pools = new();
 
     /// <summary>
+    /// A row's frames are filtered on at most as many threads as <see cref="Pools"/> keeps arrays for. Without the limit the workers grew past the
+    /// cores (11 to 19 on 8) and every row dropped and allocated the arrays of the rest: about 100 MB of garbage for one large atlas.
+    /// </summary>
+    static readonly ParallelOptions RowThreads = new() { MaxDegreeOfParallelism = Environment.ProcessorCount };
+
+    /// <summary>
     /// Frames per atlas side.
     /// </summary>
     readonly int _grid;
@@ -110,7 +116,7 @@ public sealed class ImpostorAssembler
     /// As <see cref="AddRow(int, byte[], byte[], byte[])"/>, reading the pictures from memory (the readback buffer's mapping: no copy).
     /// </summary>
     public unsafe void AddRow(int row, nint albedo, nint normal, nint depth) =>
-        Parallel.For(0, _grid, i => Frame(i, row, (byte*)albedo, (byte*)normal, (byte*)depth));
+        Parallel.For(0, _grid, RowThreads, i => Frame(i, row, (byte*)albedo, (byte*)normal, (byte*)depth));
 
     /// <summary>
     /// The atlas: every level encoded (BC1 albedo with its cut-out, BC5 normal when <paramref name="compress"/>, else RGBA8).

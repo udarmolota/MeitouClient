@@ -184,6 +184,23 @@ internal sealed class MobileHud(MobileIcons icons)
     }
 
     /// <summary>
+    /// Draws a rail's plate. Until <see cref="EndRail"/> its buttons also take a finger beside them: up and down to the middle of the gap between two,
+    /// sideways over the plate and on to <paramref name="left"/> and <paramref name="right"/>, in pixels (the screen's edge, for a rail on it).
+    /// </summary>
+    internal static void BeginRail(KitCanvas canvas, UiRect plate, float left, float right, float s)
+    {
+        canvas.Plate(plate);
+        canvas.Input.RegisterHitArea(plate with { X = left, Width = right - left });
+        float inset = (RailWidth - RailButton) * 0.5f * s;
+        canvas.Input.Reach = (plate.X - left + inset, right - plate.X - plate.Width + inset, RailGap * 0.5f * s);
+    }
+
+    /// <summary>
+    /// Ends what <see cref="BeginRail"/> began.
+    /// </summary>
+    internal static void EndRail(KitCanvas canvas) => canvas.Input.Reach = default;
+
+    /// <summary>
     /// The right edge of the screen as far in as the rail reaches, over the screen's whole height: what the portraits keep clear of.
     /// </summary>
     internal static UiRect RailColumn(float viewportW, float viewportH, float baseScale)
@@ -232,11 +249,11 @@ internal sealed class MobileHud(MobileIcons icons)
         command.DrawMobileStrip(canvas, player, stripR, stripS);
 
         // At the strip's scale, so that the two are the same height.
-        CommandDock.DrawMobileFloor(canvas, player, (Margin * 2f + RailWidth) * s, top, stripS);
+        CommandDock.DrawMobileFloor(canvas, player, MobileInspector.TopRowRight(s) + Margin * s, top, stripS);
         canvas.Scale = s;
 
         var (railR, buttonH) = RailLayout(viewportW - (Margin + RailWidth) * s, UnderStrip(player, s), viewportH - Margin * s, 6, ZoomGap, s);
-        DrawRail(canvas, player, railR, buttonH, s);
+        DrawRail(canvas, player, railR, buttonH, viewportW, s);
         DrawOpenPanel(canvas, player, command, railR, s, runSpeedLabels, mods);
 
         canvas.Scale = prevScale;
@@ -251,10 +268,9 @@ internal sealed class MobileHud(MobileIcons icons)
     /// Draws the rail's plate and its buttons, top down: Menus, Orders and Ownership each open their panel, or close it when it is open;
     /// Build is the dock's; zoom in and out, set apart below.
     /// </summary>
-    void DrawRail(KitCanvas canvas, PlayerInterface player, UiRect railR, float buttonH, float s)
+    void DrawRail(KitCanvas canvas, PlayerInterface player, UiRect railR, float buttonH, float viewportW, float s)
     {
-        canvas.Plate(railR);
-        canvas.Input.RegisterHitArea(railR);
+        BeginRail(canvas, railR, railR.X, viewportW, s);
 
         float x = railR.X + (railR.Width - RailButton * s) * 0.5f;
         float step = buttonH + RailGap * s;
@@ -273,6 +289,7 @@ internal sealed class MobileHud(MobileIcons icons)
         DrawZoomButton(canvas, player, r, zoomIn: true, s);
         r = r with { Y = r.Y + step };
         DrawZoomButton(canvas, player, r, zoomIn: false, s);
+        EndRail(canvas);
     }
 
     /// <summary>

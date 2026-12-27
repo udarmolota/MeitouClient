@@ -111,6 +111,11 @@ sealed class GameLoop(GameHost host)
     readonly PlaceLog _placeLog = new();
 
     /// <summary>
+    /// Under 12 GB of memory: collects the managed heap before its garbage piles up, and logs what the game was doing when it jumped.
+    /// </summary>
+    readonly HeapWatch _heapWatch = new();
+
+    /// <summary>
     /// Android: each change of a graphics setting in the log, for a phone's bug report.
     /// </summary>
     readonly SettingsChangeLog _settingsLog = new();
@@ -1813,6 +1818,7 @@ sealed class GameLoop(GameHost host)
         AdvanceWorld(frameDt);
         MoveCamera(dt);
         _placeLog.Tick(host, now);
+        _heapWatch.Tick(host, now);
         _settingsLog.Tick(_panel, now);
         host.AgentChannel.PollControl();
         string? takeFile = _cinema.TakeFrame();
