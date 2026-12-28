@@ -12,7 +12,8 @@ namespace Meitou.Game.Rendering.Gpu;
 /// before (<see cref="GpuContext.DiagIdle"/>), with which such a game goes on running. With a part's name instead of <c>1</c>
 /// (<c>MEITOU_DIAG_PARTS=NoObjects</c>) that part stays away from the first frame on: after a fault such a driver makes its queue anew, and what
 /// that leaves behind could keep the faults coming whatever is drawn, so a part that looks guilty in the round is confirmed by a run that never
-/// drew it. Render thread only.
+/// drew it. <c>2</c> goes through the parts of the objects' drawing instead (<see cref="ObjectsRound"/>), for faults that end with
+/// <see cref="Part.NoObjects"/>. Render thread only.
 /// </summary>
 static class DiagParts
 {
@@ -54,7 +55,57 @@ static class DiagParts
         /// water, particles, the post chain, the interface).
         /// </summary>
         Bare,
+        /// <summary>
+        /// Of the objects: no map features drawn with the terrain's shader (rocks, ridges).
+        /// </summary>
+        NoMapFeatures,
+        /// <summary>
+        /// Of the objects: no buildings, furniture and items (everything drawn with the objects' own programs).
+        /// </summary>
+        NoBuildings,
+        /// <summary>
+        /// The objects without the pass that blends their foot into the ground (<c>objects band</c>).
+        /// </summary>
+        NoGroundBand,
+        /// <summary>
+        /// The objects without the see-through items' blended pass.
+        /// </summary>
+        NoSeeThrough,
+        /// <summary>
+        /// No interior masks: neither recorded nor cut with.
+        /// </summary>
+        NoInteriorMasks,
+        /// <summary>
+        /// The objects drawn plain, reading no texture of their own.
+        /// </summary>
+        PlainObjects,
+        /// <summary>
+        /// The objects drawn at the levels their files have, not the generated ones (<see cref="Objects.ObjectLodGen"/>; the meshes keep both).
+        /// </summary>
+        NoGeneratedLods,
+        /// <summary>
+        /// The objects' levels reached by the draw's first index, the index buffer bound at its start, not at the level's offset.
+        /// </summary>
+        IndexByFirst,
     }
+
+    /// <summary>
+    /// <c>MEITOU_DIAG_PARTS=1</c>: the parts of the whole scene, in turn.
+    /// </summary>
+    static readonly Part[] SceneRound =
+    [
+        Part.Everything, Part.NoObjects, Part.NoTextureFeedback, Part.CpuFoliageCull, Part.NoFoliage, Part.NoCharacters, Part.NoCharacterPrepass,
+        Part.Bare,
+    ];
+
+    /// <summary>
+    /// <c>MEITOU_DIAG_PARTS=2</c>: the parts of the objects' drawing, in turn.
+    /// </summary>
+    static readonly Part[] ObjectsRound =
+    [
+        Part.Everything, Part.NoMapFeatures, Part.NoBuildings, Part.NoGroundBand, Part.NoSeeThrough, Part.NoInteriorMasks, Part.PlainObjects,
+        Part.NoGeneratedLods, Part.IndexByFirst,
+    ];
 
     /// <summary>
     /// <c>MEITOU_DIAG_PARTS</c> as given (null: unset).
@@ -62,32 +113,37 @@ static class DiagParts
     static readonly string? Asked = Environment.GetEnvironmentVariable("MEITOU_DIAG_PARTS");
 
     /// <summary>
-    /// The part that stays away for the whole run (<c>MEITOU_DIAG_PARTS</c> names it); null: unset, or <c>1</c> for the round.
+    /// The part that stays away for the whole run (<c>MEITOU_DIAG_PARTS</c> names it); null: unset, or a round (<c>1</c>, <c>2</c>).
     /// </summary>
     static readonly Part? Held =
         Asked is { Length: > 0 } && !char.IsAsciiDigit(Asked[0]) && Enum.TryParse(Asked, ignoreCase: true, out Part held) ? held : null;
 
     /// <summary>
-    /// The diagnostic is on: the round (<c>1</c>) or one part held.
+    /// The parts gone through in turn, unless one is held.
     /// </summary>
-    public static readonly bool Enabled = Asked == "1" || Held is not null;
+    static readonly Part[] Round = Asked == "2" ? ObjectsRound : SceneRound;
+
+    /// <summary>
+    /// The diagnostic is on: a round (<c>1</c>, <c>2</c>) or one part held.
+    /// </summary>
+    public static readonly bool Enabled = Asked is "1" or "2" || Held is not null;
+
+    /// <summary>
+    /// What the frame being recorded is drawn without (<see cref="BeginWorld"/>); <see cref="Part.Everything"/> while the diagnostic is off.
+    /// </summary>
+    public static Part Current { get; private set; }
 
     /// <summary>
     /// What is in effect, for the start of the log.
     /// </summary>
     public static string Describe => Held is { } part
         ? $"{part} for the whole run"
-        : $"the world is drawn without one of its parts at a time, {PartSeconds:0} s each: {string.Join(", ", Enum.GetNames<Part>())}";
+        : $"the world is drawn without one of its parts at a time, {PartSeconds:0} s each: {string.Join(", ", Round)}";
 
     /// <summary>
     /// How long each part stays away in the round, in seconds; a held part's counts are written as often.
     /// </summary>
     const double PartSeconds = 10;
-
-    /// <summary>
-    /// The number of <see cref="Part"/> values.
-    /// </summary>
-    static readonly int PartCount = Enum.GetValues<Part>().Length;
 
     /// <summary>
     /// Per frame slot: the part its world frame was drawn without (null: the frame drew no world).
@@ -135,9 +191,9 @@ static class DiagParts
             Announce(stretch);
         }
 
-        var part = PartOf(stretch);
-        Slots[slot] = part;
-        return part;
+        Current = PartOf(stretch);
+        Slots[slot] = Current;
+        return Current;
     }
 
     /// <summary>
@@ -163,7 +219,7 @@ static class DiagParts
     /// <summary>
     /// The part away in stretch number <paramref name="stretch"/>.
     /// </summary>
-    static Part PartOf(int stretch) => Held ?? (Part)(stretch % PartCount);
+    static Part PartOf(int stretch) => Held ?? Round[stretch % Round.Length];
 
     /// <summary>
     /// Says which stretch begins, with the clock and the monotonic seconds (the system log's and the driver's messages carry one of them each).
@@ -171,7 +227,7 @@ static class DiagParts
     static void Announce(int stretch)
     {
         double monotonic = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-        string round = Held is null ? $"round {stretch / PartCount + 1}" : "held";
+        string round = Held is null ? $"round {stretch / Round.Length + 1}" : "held";
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"diagnostic parts: {PartOf(stretch)} begins ({round}) at {DateTime.Now:HH:mm:ss.fff}, monotonic {monotonic:0.000} s"));
     }

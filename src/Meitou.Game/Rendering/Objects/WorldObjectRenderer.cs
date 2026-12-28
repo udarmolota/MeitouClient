@@ -2516,7 +2516,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         // 3. Draw: Prepare reads the textures (WorldTexture.Key) and makes the draw list, Record puts it into a native segment of VkGl's pass.
         var prog = _depthPass ? _depthProg : ColourProg();
         int wireMode = _debugLevels == 2 ? 2 : options.Wireframe;
-        if (_active.Count > 0)
+        if (_active.Count > 0 && DiagParts.Current != DiagParts.Part.NoBuildings)
         {
             var eyeRelative = relative ?? Matrix4x4.CreateTranslation(eye) * viewProjection;
             var view = new ViewConstants
@@ -2534,6 +2534,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             {
                 PrepareDraws(options, wire: false);
                 if (BlendSeeThrough && !_seeThroughFaulted && !_depthPass) HoldSeeThrough(in view, fadeRange);
+                if (DiagParts.Current == DiagParts.Part.NoSeeThrough) _blended.Clear();
                 RecordDraws(prog, wire: false, in view, fadeRange);
             }
             if (wireMode != 0)
@@ -2542,8 +2543,9 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
                 RecordDraws(prog, wire: true, in view, fadeRange);
             }
         }
-        if (_terrainMeshes.Count > 0) DrawCalls += terrain.DrawMeshes(_terrainMeshes, _depthPass);
-        if (_terrainMeshesCut.Count > 0) DrawCalls += terrain.DrawMeshes(_terrainMeshesCut, cut: InteriorCut);
+        bool mapFeatures = DiagParts.Current != DiagParts.Part.NoMapFeatures;
+        if (mapFeatures && _terrainMeshes.Count > 0) DrawCalls += terrain.DrawMeshes(_terrainMeshes, _depthPass);
+        if (mapFeatures && _terrainMeshesCut.Count > 0) DrawCalls += terrain.DrawMeshes(_terrainMeshesCut, cut: InteriorCut);
         LastDrawCpuMs = cpu.Elapsed.TotalMilliseconds;
         AddTotals();
         _selecting.Clear();
@@ -3267,7 +3269,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     {
         var m = pm.Material;
         uint diffuse = pm.Diffuse;
-        bool textured = options.Textures && diffuse != 0;
+        bool textured = options.Textures && diffuse != 0 && DiagParts.Current != DiagParts.Part.PlainObjects;
         uint normalId = textured ? pm.Normal : 0;
         bool normal = options.NormalMaps && textured && normalId != 0 && gp.HasTangents;
         uint diffuse2 = textured ? pm.Diffuse2 : 0;
@@ -3389,7 +3391,8 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             {
                 Pipeline = n.SegA == drawSegment ? n.PipeA!.Value : PipelineFor(ref n, drawProg, drawSegment, state, targets.Formats, label),
                 Vertices = n.Vertices,
-                Elements = new GpuBufferBinding(n.Elements.Buffer, n.Elements.Offset + (ulong)part.Offset[d.Level] * 4),
+                Elements = LevelElements(in n, part, d.Level, out uint firstIndex),
+                FirstIndex = firstIndex,
                 Push = pc,
                 IndexCount = (uint)part.Count[d.Level],
                 Instances = d.Instances,
@@ -3399,7 +3402,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         }
         job.Count = _drawCount;
         Gpu.Record(label, job);
-        if (colourPass) RecordBand(job, targets, state);
+        if (colourPass && DiagParts.Current != DiagParts.Part.NoGroundBand) RecordBand(job, targets, state);
     }
 
     /// <summary>
@@ -3430,7 +3433,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             var draw = main.Draws[i];
             draw.Pipeline = n.SegA == segment ? n.PipeA!.Value : PipelineFor(ref n, bandProg, segment, bandState, targets.Formats, "objects band");
             draw.Vertices = n.Vertices;
-            draw.Elements = new GpuBufferBinding(n.Elements.Buffer, n.Elements.Offset + (ulong)part.Offset[d.Level] * 4);
+            draw.Elements = LevelElements(in n, part, d.Level, out draw.FirstIndex);
             job.Draws[job.Count++] = draw;
         }
         if (job is not null) Gpu.Record("objects band", job);
@@ -3561,6 +3564,17 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     }
 
     /// <summary>
+    /// Where a draw of <paramref name="part"/>'s level <paramref name="level"/> reads its indices: the index buffer bound at the level's offset and
+    /// <paramref name="firstIndex"/> 0, or, for <see cref="DiagParts.Part.IndexByFirst"/>, bound at its start and drawn from the level's first.
+    /// </summary>
+    static GpuBufferBinding LevelElements(in ObjectNativeMesh n, GpuObjectPart part, int level, out uint firstIndex)
+    {
+        bool byFirst = DiagParts.Current == DiagParts.Part.IndexByFirst;
+        firstIndex = byFirst ? (uint)part.Offset[level] : 0;
+        return byFirst ? n.Elements : new GpuBufferBinding(n.Elements.Buffer, n.Elements.Offset + (ulong)part.Offset[level] * 4);
+    }
+
+    /// <summary>
     /// The batch matrices' four per-instance rows at locations 7 to 10.
     /// </summary>
     static void AddRows(Span<LegacyProgram.Attribute?> attributes)
@@ -3670,9 +3684,14 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             public GpuBufferBinding[] Vertices;
 
             /// <summary>
-            /// The index buffer at the level's first index.
+            /// The index buffer at the level's first index (<see cref="FirstIndex"/> 0), or at its start.
             /// </summary>
             public GpuBufferBinding Elements;
+
+            /// <summary>
+            /// The first index drawn, counted from <see cref="Elements"/>.
+            /// </summary>
+            public uint FirstIndex;
 
             /// <summary>
             /// The push constants, texture indices included.
@@ -3776,7 +3795,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
                     last = d.Push;
                     pushed = true;
                 }
-                cmd.DrawIndexed(d.IndexCount, d.Instances, 0, 0, d.FirstInstance);
+                cmd.DrawIndexed(d.IndexCount, d.Instances, d.FirstIndex, 0, d.FirstInstance);
             }
         }
 
@@ -3995,7 +4014,8 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         {
             Pipeline = n.SegA == segment ? n.PipeA!.Value : PipelineFor(ref n, prog, segment, state, formats, "objects see-through"),
             Vertices = n.Vertices,
-            Elements = new GpuBufferBinding(n.Elements.Buffer, n.Elements.Offset + (ulong)part.Offset[d.Level] * 4),
+            Elements = LevelElements(in n, part, d.Level, out uint firstIndex),
+            FirstIndex = firstIndex,
             Push = pc,
             IndexCount = (uint)part.Count[d.Level],
             Instances = d.Instances,

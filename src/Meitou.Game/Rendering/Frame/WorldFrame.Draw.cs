@@ -1247,7 +1247,7 @@ static partial class WorldFrame
         var gpu = f.Gpu;
         var post = f.Post;
         var camera = f.Camera;
-        if (f.Render.Objects && gpu.Objects is { } objects)
+        if (f.Render.Objects && DiagParts.Current != DiagParts.Part.NoInteriorMasks && gpu.Objects is { } objects)
         {
             gpu.InteriorMask ??= new InteriorMaskRenderer(post.Context, objects);
             var projection = Jitter.Apply(camera.Projection(f.Aspect, camera.ClipNear, camera.ViewDistance), f.Jitter, f.RenderWidth, f.RenderHeight);

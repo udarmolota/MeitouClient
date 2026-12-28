@@ -367,12 +367,18 @@ public sealed class LodCurve(float[] all, bool[] isGenerated, float[] generated,
     /// <summary>
     /// The distances picked among: with the generated levels when <see cref="ObjectLodGen.Enabled"/>, else the file's only.
     /// </summary>
-    float[] Active => ObjectLodGen.Enabled ? generated : plain;
+    float[] Active => Generated ? generated : plain;
 
     /// <summary>
     /// The merged level of each entry of <see cref="Active"/>.
     /// </summary>
-    int[] Map => ObjectLodGen.Enabled ? generatedMap : plainMap;
+    int[] Map => Generated ? generatedMap : plainMap;
+
+    /// <summary>
+    /// The generated levels are picked among: the switch, and not left out of this frame (<see cref="Gpu.DiagParts.Part.NoGeneratedLods"/>, which
+    /// leaves the switch alone: a mesh loaded with it off would come without them for good).
+    /// </summary>
+    static bool Generated => ObjectLodGen.Enabled && Gpu.DiagParts.Current != Gpu.DiagParts.Part.NoGeneratedLods;
 
     /// <summary>
     /// The merged level for a LOD value (<see cref="MeshLod.Select(ReadOnlySpan{float}, float)"/>).
