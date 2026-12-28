@@ -632,6 +632,30 @@ static class BuildingLodShaders
     }
 
     /// <summary>
+    /// Diagnostic (<see cref="DiagParts.Part.FlatObjects"/>): one colour, nothing read.
+    /// </summary>
+    internal const string FlatNative = """
+        #version 450
+        layout(location = 0) out vec4 fragColour;
+        void main() { fragColour = vec4(0.30, 0.25, 0.21, 1.0); }
+
+        """;
+
+    /// <summary>
+    /// Diagnostic (<see cref="DiagParts.Part.UnlitObjects"/>): the colour program left where the diffuse colour is known, before weather, lights and
+    /// fog.
+    /// </summary>
+    internal static string UnlitNative()
+    {
+        const string diffuseKnown = "if (uUseVertexColour) albedo *= vColour.rgb;";
+        string f = Literal(InteriorMaskRenderer.WithCut(Fragment()), diffuseKnown,
+            diffuseKnown + "\nfragColour = vec4(albedo * 0.35, 1.0);\nreturn;");
+        f = LeanLighting.Define(f, LightingMode.Lean);
+        f = f.Insert(f.IndexOf('\n') + 1, "#define NO_GROUND_BLEND\n");
+        return Gi.GiResolveShaders.WithAlbedo(NativeShaders.Port(f, NativeShaders.Map(Own), PushMembers));
+    }
+
+    /// <summary>
     /// The character editor stage platform's fragment shader (<c>WorldObjectRenderer.DrawStageProp</c>, <c>RecordStagePropDepth</c>): keeps the
     /// studio shadow/sky and <c>stageLight</c>, and drops ground blend, world lighting and wet-world rain drops which never run on the stage.
     /// </summary>

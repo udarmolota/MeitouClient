@@ -365,6 +365,11 @@ public sealed class LodCurve(float[] all, bool[] isGenerated, float[] generated,
     public float[] All => all;
 
     /// <summary>
+    /// Whether merged level <paramref name="level"/> is a generated one.
+    /// </summary>
+    public bool IsGenerated(int level) => level < isGenerated.Length && isGenerated[level];
+
+    /// <summary>
     /// The distances picked among: with the generated levels when <see cref="ObjectLodGen.Enabled"/>, else the file's only.
     /// </summary>
     float[] Active => Generated ? generated : plain;

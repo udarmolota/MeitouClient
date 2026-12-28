@@ -60,17 +60,23 @@ static class DiagParts
         /// </summary>
         NoMapFeatures,
         /// <summary>
-        /// Of the objects: no buildings, furniture and items (everything drawn with the objects' own programs).
+        /// Of the objects: none drawn with the objects' own programs (buildings, furniture, items, and the map features that are not
+        /// <see cref="NoMapFeatures"/>'s).
         /// </summary>
         NoBuildings,
+        /// <summary>
+        /// Those objects in one colour: their vertex shader, instances and levels, a fragment shader that reads nothing, and neither the ground band
+        /// nor the see-through pass. Faults that stay are the geometry's, faults that go the shading's.
+        /// </summary>
+        FlatObjects,
+        /// <summary>
+        /// Those objects with their diffuse texture and cut-outs, without lights, weather and fog, the ground band and the see-through pass.
+        /// </summary>
+        UnlitObjects,
         /// <summary>
         /// The objects without the pass that blends their foot into the ground (<c>objects band</c>).
         /// </summary>
         NoGroundBand,
-        /// <summary>
-        /// The objects without the see-through items' blended pass.
-        /// </summary>
-        NoSeeThrough,
         /// <summary>
         /// No interior masks: neither recorded nor cut with.
         /// </summary>
@@ -80,13 +86,46 @@ static class DiagParts
         /// </summary>
         PlainObjects,
         /// <summary>
-        /// The objects drawn at the levels their files have, not the generated ones (<see cref="Objects.ObjectLodGen"/>; the meshes keep both).
+        /// The objects drawn at the levels their files have, not the generated ones (<see cref="Objects.ObjectLodGen"/>; the meshes keep both). A
+        /// mesh held without its finer levels still draws a generated one until it is remade: <see cref="Drawn.GeneratedLevels"/> counts them.
         /// </summary>
         NoGeneratedLods,
         /// <summary>
-        /// The objects' levels reached by the draw's first index, the index buffer bound at its start, not at the level's offset.
+        /// The objects' draws addressed the other way: a level's indices by the draw's first index, not the index buffer's offset, and a batch's
+        /// matrices by the row buffers' offset, not the draw's first instance.
         /// </summary>
-        IndexByFirst,
+        OtherAddressing,
+    }
+
+    /// <summary>
+    /// What the objects' drawing did in a stretch, so that one without faults is known to have drawn the part in question.
+    /// </summary>
+    public enum Drawn
+    {
+        /// <summary>
+        /// Draws with the objects' own programs.
+        /// </summary>
+        Objects,
+        /// <summary>
+        /// Of those, draws at a generated level.
+        /// </summary>
+        GeneratedLevels,
+        /// <summary>
+        /// Draws of the ground band.
+        /// </summary>
+        GroundBand,
+        /// <summary>
+        /// Map features drawn with the terrain's shader.
+        /// </summary>
+        MapFeatures,
+        /// <summary>
+        /// Draws of the see-through pass.
+        /// </summary>
+        SeeThrough,
+        /// <summary>
+        /// Interior masks.
+        /// </summary>
+        InteriorMasks,
     }
 
     /// <summary>
@@ -103,8 +142,8 @@ static class DiagParts
     /// </summary>
     static readonly Part[] ObjectsRound =
     [
-        Part.Everything, Part.NoMapFeatures, Part.NoBuildings, Part.NoGroundBand, Part.NoSeeThrough, Part.NoInteriorMasks, Part.PlainObjects,
-        Part.NoGeneratedLods, Part.IndexByFirst,
+        Part.Everything, Part.NoMapFeatures, Part.NoBuildings, Part.FlatObjects, Part.UnlitObjects, Part.PlainObjects, Part.NoGroundBand,
+        Part.NoInteriorMasks, Part.NoGeneratedLods, Part.OtherAddressing,
     ];
 
     /// <summary>
@@ -169,6 +208,24 @@ static class DiagParts
     /// Of the stretch being counted: the frames drawn, those the GPU gave up by the pass markers, and those whose last timestamp was not written.
     /// </summary>
     static int s_frames, s_lost, s_unstamped;
+
+    /// <summary>
+    /// Of the stretch being counted: what the objects' drawing did, by <see cref="Drawn"/>.
+    /// </summary>
+    static readonly long[] Draws = new long[Enum.GetValues<Drawn>().Length];
+
+    /// <summary>
+    /// The frame's objects are drawn by a stand-in program (<see cref="Part.FlatObjects"/>, <see cref="Part.UnlitObjects"/>): one opaque pass.
+    /// </summary>
+    public static bool StandInProgram => Current is Part.FlatObjects or Part.UnlitObjects;
+
+    /// <summary>
+    /// The objects' drawing did <paramref name="count"/> more of <paramref name="what"/>.
+    /// </summary>
+    public static void Drew(Drawn what, int count)
+    {
+        if (Enabled) Draws[(int)what] += count;
+    }
 
     /// <summary>
     /// The part the frame in <paramref name="slot"/> is drawn without; called once per world frame. Writes the last stretch's counts when a new one
@@ -241,6 +298,10 @@ static class DiagParts
         if (where.Length > 0) where = ": " + where;
         Console.WriteLine($"diagnostic parts: {PartOf(s_stretch)}: {s_lost} of {s_frames} frames given up by the GPU{where}; "
             + $"{s_unstamped} without their last timestamp");
+        int frames = Math.Max(s_frames, 1);
+        string drawn = string.Join(", ", Enum.GetValues<Drawn>().Select(d => $"{d} {Draws[(int)d] / frames}"));
+        Console.WriteLine($"diagnostic parts: {PartOf(s_stretch)} drew a frame: {drawn}");
+        Array.Clear(Draws);
         (s_frames, s_lost, s_unstamped) = (0, 0, 0);
         LostIn.Clear();
     }

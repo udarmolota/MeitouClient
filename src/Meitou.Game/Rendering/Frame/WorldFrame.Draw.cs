@@ -1253,6 +1253,7 @@ static partial class WorldFrame
             var projection = Jitter.Apply(camera.Projection(f.Aspect, camera.ClipNear, camera.ViewDistance), f.Jitter, f.RenderWidth, f.RenderHeight);
             gpu.InteriorMask.Record(f.RelativeRotation * projection, f.Eye, post.RenderWidth, post.RenderHeight);
             objects.Masks = gpu.InteriorMask;
+            DiagParts.Drew(DiagParts.Drawn.InteriorMasks, gpu.InteriorMask.Drawn);
         }
         else gpu.InteriorMask?.Record(default, f.Eye, 0, 0);
     }
