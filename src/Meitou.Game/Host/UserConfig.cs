@@ -1612,7 +1612,7 @@ sealed class UserConfig
     /// <c>MEITOU_CHRISTMAS=0</c>: no Christmas event in this run, whatever the switches say. For a launcher's own switch: where the event's
     /// scenes end the game, the player cannot reach the switches in the game.
     /// </summary>
-    internal static readonly bool ChristmasAllowed = Environment.GetEnvironmentVariable("MEITOU_CHRISTMAS") != "0";
+    static readonly bool ChristmasAllowed = Environment.GetEnvironmentVariable("MEITOU_CHRISTMAS") != "0";
 
     /// <summary>
     /// Local time from midnight on 23 December up to, but excluding, New Year's Day; nothing without <see cref="ChristmasAllowed"/>.

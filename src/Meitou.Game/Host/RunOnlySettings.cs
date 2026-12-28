@@ -28,6 +28,7 @@ static class RunOnlySettings
         ("--fog", [WorldFrame.HazeDistanceSlider]),
         ("--material-distance", [WorldFrame.MaterialDistanceSlider]),
         ("--impostor-budget", [WorldFrame.ImpostorBudgetSlider]),
+        ("--wet-world", [SettingsMenu.SwitchKeyPrefix + WorldFrame.WetWorldSwitch]),
         ("--texture-quality", [WorldFrame.TextureQualitySlider, WorldFrame.CharacterTextureQualitySlider,
             WorldFrame.TerrainTextureQualitySlider, WorldFrame.ObjectTextureQualitySlider]),
         ("--character-texture-quality", [WorldFrame.CharacterTextureQualitySlider]),

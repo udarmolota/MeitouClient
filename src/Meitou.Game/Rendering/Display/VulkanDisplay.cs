@@ -330,13 +330,6 @@ public sealed unsafe class VulkanDisplay : IDisposable
             Console.WriteLine($"diagnostic{cache}{grow} on (issue #319)");
         }
 
-        if (DiagParts.Enabled) Console.WriteLine($"diagnostic MEITOU_DIAG_PARTS on: {DiagParts.Describe}");
-        if (Data.ShortMemory.Asked is { } asked)
-        {
-            Console.WriteLine($"diagnostic MEITOU_SHORT_MEMORY={(asked ? 1 : 0)}: the machine counts as {(asked ? "" : "not ")}short of memory, "
-                + $"GPU blocks of {GpuAllocator.SharedBlockBytes >> 20} MB");
-        }
-
         if (DeviceFault.Tracking) Console.WriteLine($"diagnostic MEITOU_DIAG_FAULT on (issue #319): {Device.Faults.Describe()}");
     }
 

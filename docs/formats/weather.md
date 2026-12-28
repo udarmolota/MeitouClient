@@ -324,4 +324,8 @@ The optional row "Rain drops and puddles" (`WeatherSurfaces.WetWorld`, `uWetWorl
 - Footsteps: a character standing in a puddle (`GroundSplashes.InPuddle`, `CharacterSounds.Puddle`) walks on the Water surface (`Surface_Material`), as under the water line. **Unknown**: not listened to.
 - Range: the puddles fade out from 1200 to 3000 units from the eye (the game's wetness stays everywhere, as the original's). **Observed** (same run, zoomed out to 1500 and more): grey patches over the whole view before, none now.
 - Water line: the game's wet edge (`makeWet`, 2 units above the water) takes the ground's height from the relief's texture at the pixel where it is read (`reliefUnder`, within 6 units of the water), not the displaced mesh's. The water's shore field is read through a cubic B-spline (`WaterRenderer` `shoreField`): bilinear, the lines of equal distance turned at every 10-unit texel. Both for the owner's report of steps along a shore and on the waves; **not reproduced** (no sea shore in the saves at hand).
+- **Mali.** The Android launcher saves the row as off on Mali GPUs (`--wet-world off --save-graphics`). **Observed** on a Mali-G720 MC7 (vivo V2452A, driver r49p1), ground
+  blend off, 5x speed: with the row on, each of the two rains of one run was followed within about 6 s by a `GROUP_ERROR_TIMEOUT` (the GPU makes no
+  progress), the last one long enough for Android to end the game; with it off, 9 minutes and four rains from the same place gave no GPU error.
+  **Unknown**: which part is at fault (the puddle hollow's compute pass, `wetGround` or `wetObject`).
 - **Unknown**: the look on metal buildings, at night, and on other biomes than sand.

@@ -476,6 +476,11 @@ sealed class WorldOptions
     public int? WeatherParticles;
 
     /// <summary>
+    /// <c>--wet-world on|off</c>: the "Rain drops and puddles" row at start (<c>WeatherSurfaces.WetWorld</c>).
+    /// </summary>
+    public bool WetWorld = true;
+
+    /// <summary>
     /// <c>--particle-density x</c>: the Tab panel's "Particle density x" at start (0.1 to 1).
     /// </summary>
     public float ParticleDensity = 1;

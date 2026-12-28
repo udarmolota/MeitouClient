@@ -150,15 +150,9 @@ static class TitleSpots
         Spots.FirstOrDefault(s => string.Equals(s.Region, region, StringComparison.OrdinalIgnoreCase))?.Code ?? TitleComposition.OkransPride;
 
     /// <summary>
-    /// <c>MEITOU_CHRISTMAS_MENU=0</c>: the seasonal view never takes the main menu, whatever its switch says (A/B test: a start without that
-    /// scene, as for a GPU fault that comes with it); the rest of the event stays.
-    /// </summary>
-    internal static readonly bool SeasonalMenu = Environment.GetEnvironmentVariable("MEITOU_CHRISTMAS_MENU") != "0";
-
-    /// <summary>
     /// The seasonal view temporarily takes precedence over the remembered region.
     /// </summary>
-    internal static bool ChristmasMenu(int parts) => SeasonalMenu && (parts & Simulation.ChristmasState.AshlandsMenu) != 0;
+    internal static bool ChristmasMenu(int parts) => (parts & Simulation.ChristmasState.AshlandsMenu) != 0;
 
     /// <summary>
     /// Choose the same location at startup, on return from play and after changing the seasonal setting.
@@ -186,8 +180,6 @@ static class TitleSpots
     /// </summary>
     internal static void PlaceTitle(GameOptions game, WorldOptions world, Content.GameInstall install, UserConfig config)
     {
-        if (!UserConfig.ChristmasAllowed) Console.WriteLine("christmas the event is off for this run (MEITOU_CHRISTMAS=0)");
-        if (!SeasonalMenu) Console.WriteLine("diagnostic MEITOU_CHRISTMAS_MENU=0: the Christmas scene does not take the main menu");
         bool liveTitle = (game.MeitouMainMenu ?? config.MeitouMainMenu) || ChristmasMenu(config.ChristmasMask);
         if (!game.TitlePreview && (!game.BootsToTitle || !liveTitle)) return;
         if ((world.X, world.Z) != TitleComposition.Focus || world.Town is not null || world.Zone is not null) return;

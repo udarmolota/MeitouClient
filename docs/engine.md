@@ -202,9 +202,9 @@ the usual screen point, with the patrons behind and no outdoor ridge.
 
 **Observed** in `TitleSpots`, `PlayerInterface.MeitouMainMenu` and `TitleScreen`. Ashlands Christmas menu defaults on during the
 Christmas event and overrides both main menu style and location at startup, on return and when switched on. Turning it off
-restores the regular preferences, and so does `MEITOU_CHRISTMAS_MENU=0` for one run (an A/B test). The tree, three snowmen and Thrall caps
-respect their individual switches. `MEITOU_CHRISTMAS=0` turns the whole event off for one run, whatever the switches say
-(`UserConfig.ChristmasAllowed`): a launcher sets it from a switch of its own, which a player can still reach where the event's scenes end the game.
+restores the regular preferences. The tree, three snowmen and Thrall caps respect their individual switches.
+`MEITOU_CHRISTMAS=0` turns the whole event off for one run, whatever the switches say (`UserConfig.ChristmasAllowed`): a launcher
+sets it from a switch of its own, which a player can still reach where the event's scenes end the game.
 
 **Observed** in `TitleComposition` and `KenshmasOutfits`. The Ashlands Christmas scene puts a Santa hat on the wanderer and
 Santa jackets and white beards on the hunters. These costumes leave saved gear alone.

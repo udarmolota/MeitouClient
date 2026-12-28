@@ -295,7 +295,7 @@ static class WorldGpuBuilder
         if (!o.AutoWeather) gpu.Sky.Weather = SkyWeather.Find(skyDb, o.Weather) ?? SkyWeather.Default;
 
         // Wetness, dust and rain for the surface shaders come from the weather state every frame (Draw).
-        gpu.Surfaces = new WeatherSurfaces(b.Context, b.Assets);
+        gpu.Surfaces = new WeatherSurfaces(b.Context, b.Assets) { WetWorld = o.WetWorld };
     }
 
     /// <summary>

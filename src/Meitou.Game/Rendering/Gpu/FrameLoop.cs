@@ -72,9 +72,9 @@ public sealed unsafe partial class GpuContext
 
     /// <summary>
     /// Diagnostic (issue #108), <c>MEITOU_DIAG_IDLE=1</c>: every frame waits for all frames in flight before it begins (the CPU never records while
-    /// the GPU runs an earlier frame). Also on with <see cref="DiagParts"/>.
+    /// the GPU runs an earlier frame).
     /// </summary>
-    public static readonly bool DiagIdle = Environment.GetEnvironmentVariable("MEITOU_DIAG_IDLE") == "1" || DiagParts.Enabled;
+    public static readonly bool DiagIdle = Environment.GetEnvironmentVariable("MEITOU_DIAG_IDLE") == "1";
 
     /// <summary>
     /// Diagnostic (issue #319), <c>MEITOU_DIAG_NO_MATERIAL_CACHE=1</c>: the terrain material cache starts off (every pixel shades the layers).
@@ -133,12 +133,9 @@ public sealed unsafe partial class GpuContext
         VulkanException.Check(Device.Vk.ResetCommandPool(Device.Device, _uploadPools![slot], 0), "vkResetCommandPool");
         _uploadExtrasUsed![slot] = 0;
         var upload = _uploadBuffers![slot];
-        var reached = DiagParts.Enabled && Device.Faults.Markers is { } markers ? markers.Reached(slot) : default;
         Device.Faults.Markers?.BeginFrame();
         BeginUploads(upload);
         Frame.Begin(cmd, upload);
-        if (DiagParts.Enabled)
-            DiagParts.Count(slot, reached.Complete, Frame.Timestamps.TryRead(_frameStamps![slot].End, out _), reached.Pass ?? "none");
         ReadPreviousFrameTimes(slot);
         StartFrameStamps(slot);
         UploadProfile.End(UploadProfile.Part.FrameBegin, profileBegin);

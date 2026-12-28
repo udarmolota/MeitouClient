@@ -576,8 +576,7 @@ internal sealed unsafe partial class CharacterRenderer
         if (prepared is null) Collect(vb, eye, worldView.Eye, frustum, lodFloor, minRadius);
         (DrawnCharacters, DrawnParts) = (vb.Characters, vb.Parts);
         if (!_depthPass && !_motionPass && _portraitLive < 0) (_countedFrustum, _countedFog) = (frustum, FogCull);
-        if (DiagHidden) { }
-        else if (vb.Active.Count > 0) RecordDraws(in view, vb);
+        if (vb.Active.Count > 0) RecordDraws(in view, vb);
         else if (!_depthPass && !_motionPass && !_hoverMaskPass && !_visibilityPass && _portraitLive < 0) WarmWorldPipelines();
 
         LastDrawCpuMs = cpu.Elapsed.TotalMilliseconds;
@@ -932,7 +931,6 @@ internal sealed unsafe partial class CharacterRenderer
 
             Dress(in part, in l, interior, ref instance);
             _staleCheck?.Check(part.Part, Gpu.Frame.Number, _materialEpoch, _updateStamp, PassName(_depthPass, _motionPass));
-            _rowCheck.Check(in instance, part.Part, part.Material, _content.Materials, _updateStamp, PassName(_depthPass, _motionPass));
 
             vb.Parts++;
             var groups = part.Mesh.Parts;
@@ -1076,7 +1074,6 @@ internal sealed unsafe partial class CharacterRenderer
 
             Dress(in rows[p], in l, l.Interior, ref f.Instance);
             _staleCheck?.Check(rows[p].Part, Gpu.Frame.Number, _materialEpoch, _updateStamp, PassName(_depthPass, _motionPass));
-            _rowCheck.Check(in f.Instance, rows[p].Part, rows[p].Material, _content.Materials, _updateStamp, PassName(_depthPass, _motionPass));
         }
 
         l.Dressed = true;
