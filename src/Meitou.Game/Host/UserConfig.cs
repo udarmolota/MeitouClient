@@ -1609,9 +1609,15 @@ sealed class UserConfig
     internal const int ChristmasWeather = Simulation.ChristmasState.Snow | Simulation.ChristmasState.Cloudy;
 
     /// <summary>
-    /// Local time from midnight on 23 December up to, but excluding, New Year's Day.
+    /// <c>MEITOU_CHRISTMAS=0</c>: no Christmas event in this run, whatever the switches say. For a launcher's own switch: where the event's
+    /// scenes end the game, the player cannot reach the switches in the game.
     /// </summary>
-    internal int ChristmasMask => !DisableChristmas && DateTime.Now is { Month: 12, Day: >= 23 }
+    internal static readonly bool ChristmasAllowed = Environment.GetEnvironmentVariable("MEITOU_CHRISTMAS") != "0";
+
+    /// <summary>
+    /// Local time from midnight on 23 December up to, but excluding, New Year's Day; nothing without <see cref="ChristmasAllowed"/>.
+    /// </summary>
+    internal int ChristmasMask => ChristmasAllowed && !DisableChristmas && DateTime.Now is { Month: 12, Day: >= 23 }
         ? Simulation.ChristmasState.Part("all") & ~DisabledChristmasEffects
         : 0;
 

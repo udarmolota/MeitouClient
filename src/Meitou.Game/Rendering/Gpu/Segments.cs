@@ -91,6 +91,7 @@ public sealed unsafe partial class GpuContext
     {
         if (Device.Faults.Markers is not { } markers || _segment is null || !ReferenceEquals(cmd, _segment)) return;
 
+        if (DiagParts.Enabled) FullBarrier(_segment.Handle);   // the step's marker then says the parts before it are done
         _segmentMarker = markers.Step(_segment.Handle, _segmentMarker, label);
     }
 

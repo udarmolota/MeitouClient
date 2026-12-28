@@ -67,6 +67,17 @@ internal sealed class CharacterMaterialTable : IDisposable
     /// </summary>
     public int Slots => _used - _free.Count - _retired.Count;
     /// <summary>
+    /// How many slots were ever handed out: a record index at or past it has no record (<see cref="CharacterRowCheck"/>).
+    /// </summary>
+    public int Placed => _used;
+
+    /// <summary>
+    /// Whether <paramref name="m"/> holds the slot it names: one swept and given to another material is not its own
+    /// (<see cref="CharacterRowCheck"/>).
+    /// </summary>
+    public bool Owns(PartMaterial m) => m.Slot >= 0 && m.Slot < _used && ReferenceEquals(_owners[m.Slot], m);
+
+    /// <summary>
     /// The buffer's size in bytes, for the statistics.
     /// </summary>
     public long Bytes => (long)_host.Length * CharacterMaterialRecord.Size;

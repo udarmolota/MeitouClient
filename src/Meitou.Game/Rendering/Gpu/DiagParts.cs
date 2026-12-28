@@ -1,0 +1,191 @@
+using System.Diagnostics;
+using System.Globalization;
+
+namespace Meitou.Game.Rendering.Gpu;
+
+/// <summary>
+/// Diagnostic, <c>MEITOU_DIAG_PARTS=1</c>: the world is drawn without one of its parts at a time (<see cref="Part"/>, <see cref="PartSeconds"/> each,
+/// over and over), and the log counts per part the frames the GPU gave up and the pass it was in: by the pass markers
+/// (<see cref="Core.PassMarkers"/>) and, apart, by the frame's last timestamp, either of which a driver may fill in differently. Each stretch's
+/// first line carries the clock, so the driver's own messages in the system log can be counted per part as well. For drivers that hide a lost
+/// device (MediaTek's Mali driver makes a new queue and reports success), where nothing else in the engine notices. Every frame waits for the one
+/// before (<see cref="GpuContext.DiagIdle"/>), with which such a game goes on running. With a part's name instead of <c>1</c>
+/// (<c>MEITOU_DIAG_PARTS=NoObjects</c>) that part stays away from the first frame on: after a fault such a driver makes its queue anew, and what
+/// that leaves behind could keep the faults coming whatever is drawn, so a part that looks guilty in the round is confirmed by a run that never
+/// drew it. Render thread only.
+/// </summary>
+static class DiagParts
+{
+    /// <summary>
+    /// What a stretch of frames is drawn without.
+    /// </summary>
+    public enum Part
+    {
+        /// <summary>
+        /// Everything is drawn.
+        /// </summary>
+        Everything,
+        /// <summary>
+        /// No buildings, map features and items.
+        /// </summary>
+        NoObjects,
+        /// <summary>
+        /// No pixel records the texture detail it wants (<see cref="Frame.TextureFeedback"/>).
+        /// </summary>
+        NoTextureFeedback,
+        /// <summary>
+        /// The CPU picks the visible plants, rocks and grass instead of the compute kernels.
+        /// </summary>
+        CpuFoliageCull,
+        /// <summary>
+        /// No plants, rocks and grass.
+        /// </summary>
+        NoFoliage,
+        /// <summary>
+        /// No characters in any view: they are gathered, not drawn (<c>CharacterRenderer.DiagHidden</c>).
+        /// </summary>
+        NoCharacters,
+        /// <summary>
+        /// The characters without their depth prepass (<c>CharacterPrepass.Enabled</c>): one colour pass.
+        /// </summary>
+        NoCharacterPrepass,
+        /// <summary>
+        /// None of them: no objects, no foliage, no characters and no texture feedback. Faults that stay come from what is left (terrain, sky,
+        /// water, particles, the post chain, the interface).
+        /// </summary>
+        Bare,
+    }
+
+    /// <summary>
+    /// <c>MEITOU_DIAG_PARTS</c> as given (null: unset).
+    /// </summary>
+    static readonly string? Asked = Environment.GetEnvironmentVariable("MEITOU_DIAG_PARTS");
+
+    /// <summary>
+    /// The part that stays away for the whole run (<c>MEITOU_DIAG_PARTS</c> names it); null: unset, or <c>1</c> for the round.
+    /// </summary>
+    static readonly Part? Held =
+        Asked is { Length: > 0 } && !char.IsAsciiDigit(Asked[0]) && Enum.TryParse(Asked, ignoreCase: true, out Part held) ? held : null;
+
+    /// <summary>
+    /// The diagnostic is on: the round (<c>1</c>) or one part held.
+    /// </summary>
+    public static readonly bool Enabled = Asked == "1" || Held is not null;
+
+    /// <summary>
+    /// What is in effect, for the start of the log.
+    /// </summary>
+    public static string Describe => Held is { } part
+        ? $"{part} for the whole run"
+        : $"the world is drawn without one of its parts at a time, {PartSeconds:0} s each: {string.Join(", ", Enum.GetNames<Part>())}";
+
+    /// <summary>
+    /// How long each part stays away in the round, in seconds; a held part's counts are written as often.
+    /// </summary>
+    const double PartSeconds = 10;
+
+    /// <summary>
+    /// The number of <see cref="Part"/> values.
+    /// </summary>
+    static readonly int PartCount = Enum.GetValues<Part>().Length;
+
+    /// <summary>
+    /// Per frame slot: the part its world frame was drawn without (null: the frame drew no world).
+    /// </summary>
+    static readonly Dictionary<int, Part?> Slots = [];
+
+    /// <summary>
+    /// Of the stretch being counted: the frames given up, by the pass the GPU was in.
+    /// </summary>
+    static readonly SortedDictionary<string, int> LostIn = [];
+
+    /// <summary>
+    /// When the first world frame was drawn (<see cref="Stopwatch"/> ticks; 0: none yet).
+    /// </summary>
+    static long s_start;
+
+    /// <summary>
+    /// The number of the stretch being drawn, counting on through the rounds.
+    /// </summary>
+    static int s_stretch;
+
+    /// <summary>
+    /// Of the stretch being counted: the frames drawn, those the GPU gave up by the pass markers, and those whose last timestamp was not written.
+    /// </summary>
+    static int s_frames, s_lost, s_unstamped;
+
+    /// <summary>
+    /// The part the frame in <paramref name="slot"/> is drawn without; called once per world frame. Writes the last stretch's counts when a new one
+    /// begins.
+    /// </summary>
+    public static Part BeginWorld(int slot)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (s_start == 0)
+        {
+            s_start = now;
+            Announce(0);
+        }
+
+        int stretch = (int)(Stopwatch.GetElapsedTime(s_start, now).TotalSeconds / PartSeconds);
+        if (stretch != s_stretch)
+        {
+            WriteCounts();
+            s_stretch = stretch;
+            Announce(stretch);
+        }
+
+        var part = PartOf(stretch);
+        Slots[slot] = part;
+        return part;
+    }
+
+    /// <summary>
+    /// The frame drawn last in <paramref name="slot"/> has ended: <paramref name="complete"/> when the GPU finished its last pass, else it was given
+    /// up in the pass <paramref name="pass"/>; <paramref name="stamped"/> when its last timestamp was written. A frame of the stretch before counts
+    /// for nothing.
+    /// </summary>
+    public static void Count(int slot, bool complete, bool stamped, string pass)
+    {
+        if (Slots.GetValueOrDefault(slot) is not { } part) return;
+
+        Slots[slot] = null;
+        if (part != PartOf(s_stretch)) return;
+
+        s_frames++;
+        if (!stamped) s_unstamped++;
+        if (complete) return;
+
+        s_lost++;
+        LostIn[pass] = LostIn.GetValueOrDefault(pass) + 1;
+    }
+
+    /// <summary>
+    /// The part away in stretch number <paramref name="stretch"/>.
+    /// </summary>
+    static Part PartOf(int stretch) => Held ?? (Part)(stretch % PartCount);
+
+    /// <summary>
+    /// Says which stretch begins, with the clock and the monotonic seconds (the system log's and the driver's messages carry one of them each).
+    /// </summary>
+    static void Announce(int stretch)
+    {
+        double monotonic = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        string round = Held is null ? $"round {stretch / PartCount + 1}" : "held";
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"diagnostic parts: {PartOf(stretch)} begins ({round}) at {DateTime.Now:HH:mm:ss.fff}, monotonic {monotonic:0.000} s"));
+    }
+
+    /// <summary>
+    /// Writes the counts of the stretch that ended and starts them over.
+    /// </summary>
+    static void WriteCounts()
+    {
+        string where = string.Join(", ", LostIn.OrderByDescending(p => p.Value).Select(p => $"{p.Value} in {p.Key}"));
+        if (where.Length > 0) where = ": " + where;
+        Console.WriteLine($"diagnostic parts: {PartOf(s_stretch)}: {s_lost} of {s_frames} frames given up by the GPU{where}; "
+            + $"{s_unstamped} without their last timestamp");
+        (s_frames, s_lost, s_unstamped) = (0, 0, 0);
+        LostIn.Clear();
+    }
+}

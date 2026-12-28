@@ -1288,6 +1288,16 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     readonly StaleMaterialCheck? _staleCheck;
 
     /// <summary>
+    /// The count of draw rows whose material or bone index names nothing in its table.
+    /// </summary>
+    readonly CharacterRowCheck _rowCheck = new();
+
+    /// <summary>
+    /// Diagnostic (<see cref="DiagParts"/>): the characters are gathered and counted, but no view draws them.
+    /// </summary>
+    internal static bool DiagHidden { get; set; }
+
+    /// <summary>
     /// Compiles the colour, depth and motion programs and makes the content, the skin table and the pass timers.
     /// </summary>
     public CharacterRenderer(IGpuContext gpu, GameInstall install, GameDatabase db, AssetLocator assetLocator, CharacterRigs? rigs = null,
@@ -1494,6 +1504,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         _textureBias = Gpu.LodBias;
         _textureStandIn = Gpu.StandIn2D;
         _updateStamp++;
+        _rowCheck.Report(_updateStamp, DiagParts.Enabled);
         _poseSeconds = PoseClock?.Invoke() ?? Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         _motionSeconds = MotionClock?.Invoke() ?? _poseSeconds;
         _soakSeconds = SoakNow;

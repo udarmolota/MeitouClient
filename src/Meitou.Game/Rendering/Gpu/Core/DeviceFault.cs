@@ -41,7 +41,7 @@ public sealed unsafe class DeviceFault
         if (dev.HasDeviceFault && dev.Vk.TryGetDeviceExtension(dev.Instance, dev.Device, out ExtDeviceFault ext))
             _ext = ext;
 
-        if (Tracking) Markers = new PassMarkers(dev);
+        if (Tracking || DiagParts.Enabled) Markers = new PassMarkers(dev);
     }
 
     /// <summary>
@@ -50,7 +50,7 @@ public sealed unsafe class DeviceFault
     public GpuAddressLog? Addresses { get; }
 
     /// <summary>
-    /// The passes the GPU reached in each frame; null unless <see cref="Tracking"/>.
+    /// The passes the GPU reached in each frame; null unless <see cref="Tracking"/> or <see cref="DiagParts"/> is on.
     /// </summary>
     public PassMarkers? Markers { get; }
 

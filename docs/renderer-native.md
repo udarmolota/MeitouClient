@@ -20,7 +20,7 @@ recording affects the whole submitted frame; never overwrite a used DeviceBuffer
 Buffers/Textures/Samplers define owned/borrowed resource bindings. FrameScratch per-slot bump
 allocation tracks120-frame maximum+25%headroom, shrinks at>2x need; Cap overflow fails and caller
 handles it. Staging can shed unused chunks; descriptor-referenced constants retain storage.
-GpuAllocator carves 64 MB blocks (16 MB under 12 GB of memory, `ShortMemory`, with streamed slots in 4 MB blocks); a block goes back to the driver only when empty. A refused shared block is asked for again at half the size,
+GpuAllocator carves 64 MB blocks (16 MB under 12 GB of memory, `ShortMemory`, with streamed slots in 4 MB blocks; `MEITOU_SHORT_MEMORY=0`/`1` sets it for an A/B test); a block goes back to the driver only when empty. A refused shared block is asked for again at half the size,
 down to the smallest that holds the request (`CreateBlockOrSmaller`; #1477: at 99% of a 2 GB card's budget a 64 MB block was refused for a 19 MB image). Streamed textures (`TextureDesc.Streamed`: world
 textures, impostor atlases) never share blocks with long-lived images: each is made on a worker (`CreateTextureOffThread`: the world texture
 caches' decode, `ImpostorTextures.MakeOffThread`), so new memory costs no frame; one of 4 MB or more gets memory of its own, freed the moment it is unloaded; the rest take slots in pools of one size each
@@ -51,6 +51,12 @@ see-through items when `characters see-through` faulted, #2596). Foliage mesh co
 new driver version starts clean. Only the game's device guards (tests' devices do not); Metal guards nothing (every program counts as
 made). `Prepare` has no caller: the loading warm-up draws what makes them, with the reflection (water in view or not) and cloud passes forced on and the portraits requested though the interface is hidden; parts a view may not draw (the terrain resolve's, the see-through items', the build menu's icons) make theirs at the first frame ([bench](bench.md) "Play benchmark").
 CommandList records bindings/draw/dispatch/transfer/dynamic rendering, preserving host pass order.
+
+A swapchain Android dropped: `VulkanPresenter.Recreate` makes the new one without the old when `vkCreateSwapchainKHR` answers
+`ErrorNativeWindowInUseKhr`. **Observed** on a Mali-G720 MC7 (vivo V2452A, MediaTek, driver r49p1): after a GPU fault the driver made its queue
+anew and reported success, a present then logged `QueueSignalReleaseImageANDROID failed: -3`, Android orphaned the swapchain, and 51 ms later the
+next swapchain, made with the orphaned one as `oldSwapchain`, was refused; the game ended there every time, in the title scene and in the world.
+Not yet run on such a phone with the fix.
 
 Lost device: submissions, fence waits, acquire and present go through `VulkanDevice.Check`, which writes `DeviceFault`'s report to the log once
 before the call throws (`vulkan    device lost at ...`: frames, video memory, then VK_EXT_device_fault's description, fault addresses and vendor
@@ -179,6 +185,10 @@ mid-frame binding changes. At a slot's next begin a freed 2D, 2D-array or cube i
 stand-in, so a reader holding a stale index samples (0,0,0,1) instead of a destroyed view (issue #319:
 AMD lost the device on such a read). **Observed** in the three #319 fault reports (nightly 20261110): a character texture's
 index freed in frame N (its image destroyed at frame N+2's begin) was read by a draw of frame N+1; the reader is not known yet.
+`CharacterRowCheck` (always on) counts the character draw rows whose material slot is -1, past the table or held by another material, and those
+without a bone base: the shaders index `materials.items[]` and `skin.bones[]` with them unchecked. The first of each kind is logged
+(`diagnostic rows: ...`), the totals every 300 updates while there are any (always with `MEITOU_DIAG_PARTS`).
+
 With `MEITOU_DIAG_FAULT=1` the table keeps each freed index's frame (`FreedIndices`) and the character draws log records that name
 one (`StaleMaterialCheck`). Tables/views/globals are render-thread state.
 `ScalarOf` lists the integer `InternalFormat`s (unsigned or signed samplers); all others sample as

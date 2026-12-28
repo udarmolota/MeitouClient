@@ -451,6 +451,16 @@ public sealed unsafe class VulkanPresenter : IDisposable
             var r = _khr.CreateSwapchain(_device.Device, &info, null, out _swapchain);
             if (r != Result.Success) _swapchain = default;
             if (old.Handle != 0) _khr.DestroySwapchain(_device.Device, old, null);   // retired even when the new one failed
+            if (r == Result.ErrorNativeWindowInUseKhr && old.Handle != 0)
+            {
+                // Android has let go of the old swapchain itself: a present its driver failed orphans it, the surface then has none, and one named
+                // as old is refused. The old one is destroyed above, so the surface takes a first one.
+                info.OldSwapchain = default;
+                r = _khr.CreateSwapchain(_device.Device, &info, null, out _swapchain);
+                if (r != Result.Success) _swapchain = default;
+                Console.WriteLine($"swapchain the window had dropped the old one, made without it: {r}");
+            }
+
             VulkanException.Check(r, "vkCreateSwapchainKHR");
         }
 

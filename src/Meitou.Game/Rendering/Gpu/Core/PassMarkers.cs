@@ -127,6 +127,24 @@ public sealed unsafe class PassMarkers
     }
 
     /// <summary>
+    /// The pass the GPU began last in the frame <paramref name="slot"/> held and whether it finished the frame's last pass, once that frame has
+    /// ended and before <see cref="BeginFrame"/> starts the slot over. A segment begins after a full barrier, so everything before the pass named
+    /// was done. The pre-frame buffer runs first and the segments after it in the order they were recorded, so the frame's last label is the pass
+    /// the GPU finishes last.
+    /// </summary>
+    internal (string Pass, bool Complete) Reached(int slot)
+    {
+        lock (_labels[slot])
+        {
+            var words = new ReadOnlySpan<uint>(_buffer.Mapped, _frames.Length * 2);
+            var labels = _labels[slot];
+            long frame = _frames[slot];
+            bool complete = labels.Count > 0 && words[slot * 2 + 1] == Marker(frame, (uint)Math.Min(labels.Count, (int)MaxIndex));
+            return (Pass(labels, frame, words[slot * 2]), complete);
+        }
+    }
+
+    /// <summary>
     /// One line per frame slot, oldest frame first: how many passes the frame recorded and which the GPU began and finished last.
     /// </summary>
     internal void Describe(List<string> lines, GpuAddressLog? addresses)

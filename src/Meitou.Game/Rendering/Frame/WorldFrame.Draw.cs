@@ -187,9 +187,36 @@ static partial class WorldFrame
         };
         if (!BeginFrame(ref f)) return;
 
+        if (DiagParts.Enabled) LeaveOutPart(ref f);
         UpdateWorld(ref f);
         PrepareWorld(ref f);
         DrawPicture(ref f);
+    }
+
+    /// <summary>
+    /// Whether the characters' depth prepass was on before <see cref="LeaveOutPart"/> first touched it (null: not yet read).
+    /// </summary>
+    static bool? s_prepassAsked;
+
+    /// <summary>
+    /// Diagnostic (<see cref="DiagParts"/>): switches off what this frame is to be drawn without, and the rest on.
+    /// </summary>
+    static void LeaveOutPart(ref FrameState f)
+    {
+        if (f.Post.Context is not GpuContext context) return;
+
+        context.EnsureFrame();
+        var part = DiagParts.BeginWorld(context.Device.Frames.Slot);
+        bool bare = part == DiagParts.Part.Bare;
+        f.Render.Objects = !bare && part != DiagParts.Part.NoObjects;
+        if (f.Gpu.TexFeedback is { } feedback) feedback.Paused = bare || part == DiagParts.Part.NoTextureFeedback;
+        Characters.CharacterRenderer.DiagHidden = bare || part == DiagParts.Part.NoCharacters;
+        s_prepassAsked ??= Characters.CharacterPrepass.Enabled;
+        Characters.CharacterPrepass.Enabled = s_prepassAsked.Value && part != DiagParts.Part.NoCharacterPrepass;
+        if (f.Gpu.Foliage is not { } foliage) return;
+
+        foliage.Enabled = !bare && part != DiagParts.Part.NoFoliage;
+        foliage.GpuCull = foliage.GpuGrass = part != DiagParts.Part.CpuFoliageCull;
     }
 
     /// <summary>

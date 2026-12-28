@@ -105,6 +105,11 @@ sealed class TextureFeedback : IDisposable
     public int TrimGeneration { get; private set; }
 
     /// <summary>
+    /// No scene pass samples while set (<see cref="DiagParts"/>).
+    /// </summary>
+    public bool Paused { get; set; }
+
+    /// <summary>
     /// Whether enough progressively jittered frames have completed for <see cref="PeakOf"/> to reflect the full viewport.
     /// </summary>
     public bool Active => Enabled && _peak.Settled;
@@ -132,7 +137,7 @@ sealed class TextureFeedback : IDisposable
     public void BeginScene()
     {
         long now = Environment.TickCount64;
-        if (!Enabled || (_peak.Settled && now - _lastSampleMs < SampleIntervalMs))
+        if (!Enabled || Paused || (_peak.Settled && now - _lastSampleMs < SampleIntervalMs))
         {
             EndScene();
             return;
